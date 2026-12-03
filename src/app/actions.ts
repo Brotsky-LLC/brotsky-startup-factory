@@ -22,7 +22,7 @@ const run = async <T,>(fn: (t: E.Tx) => Promise<E.Result<T>>) => { const userId 
 
 export async function moveStageAction(id: string, stage: Stage) { return run((t) => E.moveStage(t, id, stage)) }
 export async function setOppStatusAction(id: string, status: OppStatus) { return run((t) => E.setOppStatus(t, id, status)) }
-export async function decideApprovalAction(id: string, status: Approval['status'], note?: string, newCost?: number) { return run((t) => E.decideApproval(t, id, status, note, newCost)) }
+export async function decideApprovalAction(id: string, status: Approval['status'], note?: string, amount?: number) { return run((t) => E.decideApproval(t, id, status, note, amount)) }
 export async function launchBusinessAction(bizId: string) { return run((t) => E.launchBusinessAction(t, bizId)) }
 export async function createBusinessAction(name: string, description: string, budget: number) { return run((t) => E.createBusiness(t, name, description, budget)) }
 export async function updateBizAction(id: string, p: E.BizPatch) { return run((t) => E.updateBiz(t, id, p)) }
