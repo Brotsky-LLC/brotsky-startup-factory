@@ -5,6 +5,7 @@
  * and in the Factory MCP server.
  */
 import { cookies } from 'next/headers'
+import { founderId, withUser } from '@/server/session'
 import * as E from '@/server/engine'
 import * as Setup from '@/server/setup'
 import * as Manual from '@/server/manual'
@@ -17,7 +18,7 @@ import type { ClientId } from '@/data/control'
 
 export type ActionResult<T = undefined> = E.Result<T>
 
-const run = <T,>(fn: (t: E.Tx) => Promise<E.Result<T>>) => E.tx(fn)
+const run = async <T,>(fn: (t: E.Tx) => Promise<E.Result<T>>) => { const userId = await founderId(); return withUser(userId, () => E.tx(fn)) }
 
 export async function moveStageAction(id: string, stage: Stage) { return run((t) => E.moveStage(t, id, stage)) }
 export async function setOppStatusAction(id: string, status: OppStatus) { return run((t) => E.setOppStatus(t, id, status)) }

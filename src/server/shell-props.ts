@@ -2,6 +2,7 @@ import 'server-only'
 import { cookies, headers } from 'next/headers'
 import { loadSnapshot } from '@/server/snapshot'
 import { tunnelUrl } from '@/server/tunnel'
+import { authMode } from '@/lib/auth-mode'
 
 /** Snapshot, UI preferences and the MCP URL, shared by the app shell and onboarding layouts. */
 export async function loadShellProps() {
@@ -19,5 +20,5 @@ export async function loadShellProps() {
   const mcpUrl = `${proto}://${host}/api/mcp`
   // The public address: this page's own when it was opened over HTTPS from outside, else a running tunnel's.
   const publicMcpUrl = proto === 'https' && !/^(localhost|127\.|\[::1\])/.test(host) ? mcpUrl : tunnel ? `${tunnel}/api/mcp` : null
-  return { snapshot, prefs, mcpUrl, publicMcpUrl }
+  return { snapshot, prefs, mcpUrl, publicMcpUrl, auth: authMode() === 'clerk' }
 }

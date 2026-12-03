@@ -10,6 +10,10 @@ COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
 
 FROM tools AS builder
+# The publishable key is public and is compiled into the client bundle, so it is a build argument.
+# The secret key is never part of the image: compose passes it at runtime.
+ARG NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
+ENV NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=$NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
 RUN npm run build
 
 FROM node:22-alpine AS runner

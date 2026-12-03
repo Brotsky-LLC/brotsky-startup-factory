@@ -3,5 +3,7 @@ node_modules
 .git
 .env
 prototype
+.clerk
+backups
 startup-factory-prototype.tar.gz
 *.log

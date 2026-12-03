@@ -11,6 +11,7 @@ import * as s from '@/db/schema'
 import { STAGES, type Stage } from '@/data/core'
 import { audit, bump, stageGate, uid, type Result, type Tx } from './engine'
 import { hueOf, idTaken, initials, nextSort, slug } from './setup'
+import { currentUserId } from './session'
 
 const ok = (text: string): Result => ({ ok: true, toasts: [{ text, tone: 'success' }] })
 const fail = (text: string): Result => ({ ok: false, toasts: [{ text, tone: 'warning' }] })
@@ -42,7 +43,7 @@ export async function addRecord<K extends ManualKind>(t: Tx, kind: K, raw: unkno
   if (raw && typeof raw === 'object') for (const k of FORBIDDEN) if (k in raw) return fail(`${k} cannot be entered. Revenue and customers stay Unverified until a billing source is connected.`)
   const parsed = MANUAL[kind].safeParse(raw)
   if (!parsed.success) return fail(parsed.error.issues[0]?.message ?? 'Check the form.')
-  const now = { source: 'founder', sourceRunId: null, review: 'accepted' as const }
+  const now = { source: 'founder', sourceRunId: null, createdBy: currentUserId(), review: 'accepted' as const }
 
   if (kind === 'business') {
     const i = parsed.data as z.output<typeof business>

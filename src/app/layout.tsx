@@ -1,6 +1,9 @@
 import type { Metadata } from 'next'
 import { Archivo, Instrument_Serif, JetBrains_Mono } from 'next/font/google'
 import { cookies } from 'next/headers'
+import { ClerkProvider } from '@clerk/nextjs'
+import { authMode } from '@/lib/auth-mode'
+import { clerkAppearance } from '@/lib/clerk-appearance'
 import './globals.css'
 
 const archivo = Archivo({ variable: '--font-archivo', subsets: ['latin'], weight: ['400', '500', '600', '700', '800'] })
@@ -14,11 +17,12 @@ export const metadata: Metadata = {
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const theme = (await cookies()).get('bsf-theme')?.value
-  return (
+  const page = (
     <html lang="en" data-theme={theme === 'light' || theme === 'dark' ? theme : undefined} className={`${archivo.variable} ${serif.variable} ${mono.variable}`} suppressHydrationWarning>
       <body className="relative">
         <div className="isolate relative flex h-full flex-col">{children}</div>
       </body>
     </html>
   )
+  return authMode() === 'clerk' ? <ClerkProvider appearance={clerkAppearance} signInUrl="/sign-in" afterSignOutUrl="/sign-in">{page}</ClerkProvider> : page
 }

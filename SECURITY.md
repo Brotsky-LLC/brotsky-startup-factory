@@ -18,6 +18,6 @@ Things that are especially relevant to this project:
 
 - The MCP endpoint (`/api/mcp` and `/api/mcp/t/<token>`): token handling, authorization of tools per run, and the rules that keep revenue and customer fields unwritable.
 - The append-only audit log and its database trigger.
-- Server actions and pages, once authentication is enabled.
+- Sign-in: pages, server actions and API routes require a Clerk session.
 
 Running the app without authentication on a public URL (for example through an open tunnel) is a known, documented risk, not a vulnerability.

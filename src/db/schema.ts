@@ -28,6 +28,8 @@ export type Review = 'pending' | 'accepted'
 const provenance = () => ({
   source: text().notNull().default('founder'),
   sourceRunId: text(),
+  /** Clerk user ID when the founder entered the record by hand. */
+  createdBy: text(),
   review: text().$type<Review>().notNull().default('accepted'),
 })
 /** Built-in templates (agent roles, routines, playbooks, policies) start as 'template' and are adopted by the founder. */
@@ -166,6 +168,8 @@ export const opportunities = pgTable('opportunities', {
   ideaOfWeek: boolean().notNull().default(false),
   source: text().notNull().default('founder'),
   sourceRunId: text(),
+  /** Clerk user ID when the founder entered the record by hand. */
+  createdBy: text(),
 })
 
 export const weeklyArchive = pgTable('weekly_archive', {
@@ -387,6 +391,8 @@ export const knowledge = pgTable('knowledge', {
   usedBy: integer().notNull(),
   source: text().notNull().default('founder'),
   sourceRunId: text(),
+  /** Clerk user ID when the founder entered the record by hand. */
+  createdBy: text(),
   review: text().$type<Review>().notNull().default('accepted'),
   createdAt: created(),
 })
@@ -448,6 +454,8 @@ export const auditLog = pgTable('audit_log', {
   args: jsonb().$type<Record<string, unknown>>(),
   outcome: text().$type<'allowed' | 'refused' | 'recorded'>().notNull().default('recorded'),
   reason: text(),
+  /** Clerk user ID of the signed-in founder, for founder actions. Null for AI clients and the system. */
+  userId: text(),
 }, (t) => [index('audit_log_kind_idx').on(t.kind, t.seq)])
 
 /** Notifications in the top bar. */
@@ -537,6 +545,8 @@ export const sharedCosts = pgTable('shared_costs', {
   basis: text().$type<'actual' | 'estimate'>().notNull().default('estimate'),
   source: text().notNull().default('founder'),
   sourceRunId: text(),
+  /** Clerk user ID when the founder entered the record by hand. */
+  createdBy: text(),
   review: text().$type<Review>().notNull().default('accepted'),
 })
 

@@ -1,4 +1,5 @@
 import 'server-only'
+import { currentUserId } from './session'
 /**
  * Factory engine: the prototype's store logic (src/store.ts in prototype/), ported to run against
  * Postgres inside a transaction. Server actions, the tick route and the Factory MCP server all go
@@ -59,7 +60,7 @@ export async function logActivity(t: Tx, a: { agentId: string; biz: string; text
 }
 
 export async function audit(t: Tx, e: { actor: string; kind: 'decision' | 'tool_call'; text: string; tool?: string; runId?: string | null; routineId?: string | null; args?: Record<string, unknown>; outcome?: 'allowed' | 'refused' | 'recorded'; reason?: string | null }) {
-  await t.insert(s.auditLog).values({ time: await hhmm(t), outcome: 'recorded', ...e })
+  await t.insert(s.auditLog).values({ time: await hhmm(t), outcome: 'recorded', userId: currentUserId(), ...e })
 }
 
 export async function notify(t: Tx, title: string, body: string, page?: string, tone: 'info' | 'success' | 'warning' = 'info') {

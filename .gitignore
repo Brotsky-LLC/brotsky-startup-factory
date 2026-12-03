@@ -52,3 +52,6 @@ next-env.d.ts
 /startup-factory-prototype.tar.gz
 /backups/
 *.tsbuildinfo
+
+# Clerk keyless mode stores a temporary development instance's keys here
+/.clerk/

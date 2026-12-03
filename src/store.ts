@@ -86,6 +86,8 @@ interface UI {
   mcpUrl: string
   /** Public HTTPS MCP address (this page's own, or a running tunnel's). Null when there is none. */
   publicMcpUrl: string | null
+  /** True when Clerk protects the app (the sidebar then shows the signed-in user). */
+  auth: boolean
 }
 
 interface Actions {
@@ -183,7 +185,7 @@ const api = createStore<State>()((set, get) => {
 
     // UI
     route: { page: 'command-center' }, scope: 'all', scenario: 'actual', theme: 'dark', collapsed: false, paletteOpen: false, assistantOpen: false, mobileNav: false,
-    selectedOppId: null, focusApprovalId: null, focusNodeId: null, toasts: [], simOpen: true, speed: 1, hydrated: false, mcpUrl: '/api/mcp', publicMcpUrl: null,
+    selectedOppId: null, focusApprovalId: null, focusNodeId: null, toasts: [], simOpen: true, speed: 1, hydrated: false, mcpUrl: '/api/mcp', publicMcpUrl: null, auth: false,
 
     _router: { push: () => {}, refresh: () => {} },
     nav: (page, bizId) => {

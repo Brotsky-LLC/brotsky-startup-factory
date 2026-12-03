@@ -13,11 +13,12 @@ import { Command, CommandCollection, CommandDialog, CommandDialogPopup, CommandE
 import { KIND_LABEL } from '@/data/core'
 import { cn, usd } from '@/lib/utils'
 import { SIM_STEPS, useStore } from '@/store'
+import { Account } from './Account'
 
 const initialsOf = (name: string) => (name.match(/[A-Za-z0-9]+/g) ?? ['?']).slice(0, 2).map((w) => w[0]).join('').toUpperCase()
 
 export function Sidebar({ mobile }: { mobile?: boolean }) {
-  const { route, nav, collapsed: c0, set, approvals, runs, settings } = useStore()
+  const { route, nav, collapsed: c0, set, approvals, runs, settings, auth } = useStore()
   const founder = settings.founderName ?? 'Founder'
   const collapsed = c0 && !mobile
   const pending = approvals.filter((a) => a.status === 'pending').length
@@ -53,7 +54,7 @@ export function Sidebar({ mobile }: { mobile?: boolean }) {
       <div className={cn('shrink-0 border-t border-border p-2', collapsed && 'flex justify-center')}>
         {collapsed ? (
           <Tooltip content="Expand sidebar" side="right"><Button variant="ghost" size="icon-sm" onClick={() => set({ collapsed: false })} aria-label="Expand sidebar"><ChevronsRight /></Button></Tooltip>
-        ) : (
+        ) : auth ? <Account initials={initialsOf} /> : (
           <div className="flex items-center gap-2 px-1.5 py-1">
             <span className="inline-flex size-6 items-center justify-center rounded-full bg-foreground font-mono text-[10px] text-background">{initialsOf(founder)}</span>
             <div className="min-w-0 leading-tight"><div className="truncate text-xs font-medium">{founder}</div><div className="truncate text-[11px] text-muted-foreground">Founder{settings.companyName ? ` · ${settings.companyName}` : ''}</div></div>

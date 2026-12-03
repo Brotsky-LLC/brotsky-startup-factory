@@ -68,6 +68,19 @@ npm run dev                # http://localhost:3000
 | `npm run mcp:smoke` | Drive the MCP server like an AI client and check its rules (app must be running) |
 | `npm run tunnel` | Public HTTPS URL for the local app via ngrok (see below) |
 
+## Sign-in (Clerk)
+
+Every page, server action and API route requires a signed-in user, through [Clerk](https://clerk.com). The MCP endpoint is the exception: it checks its own per-client tokens and never uses Clerk.
+
+1. Create an application in the [Clerk dashboard](https://dashboard.clerk.com) and copy its keys from **API keys** into `.env`:
+   `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` and `CLERK_SECRET_KEY`. For a quick local try without an account, `npx clerk@latest init` creates a temporary development instance and writes its keys to `.env.local`.
+2. **Stop strangers from signing up.** The app shows no sign-up link, but Clerk would still accept a sign-up request. In the dashboard, turn on **Restricted** sign-up mode (User & authentication → Restrictions) and invite yourself, or use an allowlist of email addresses.
+3. Restart the app. Docker Compose passes both keys to the container (the publishable key is also a build argument, so rebuild with `docker compose up --build`).
+
+Without both keys the app fails closed: every page answers `503` with an explanation, and the MCP endpoint keeps working. On a local machine only, `FACTORY_AUTH=off` turns sign-in off (ignored on Vercel; never combine it with a tunnel).
+
+The signed-in user's Clerk ID is recorded in the audit log for every founder action and on records entered by hand.
+
 ## Onboarding
 
 1. **Company.** Your company name and your name. These are the only place the app gets them from.
@@ -110,7 +123,7 @@ The app shows the exact, current instructions per client, with sources, in onboa
 
 ## Deploy
 
-Planned target: Vercel with a Neon Postgres database. Run migrations as a deliberate step (`DATABASE_URL=<neon url> npm run db:migrate`), not at build time. Do not expose a deployment publicly without authentication in front of the pages. Full deployment notes will be added here.
+Planned target: Vercel with a Neon Postgres database. Run migrations as a deliberate step (`DATABASE_URL=<neon url> npm run db:migrate`), not at build time. Set the Clerk keys for the deployment, and use a Clerk production instance for a custom domain. Full deployment notes will be added here.
 
 ## What is real and what is simulated
 
