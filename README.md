@@ -1,0 +1,154 @@
+# Startup Factory
+
+An operating system for one founder running a portfolio of small businesses. It keeps the portfolio, the startup pipeline, approvals, budgets, routines and an append-only audit log in one place, and exposes them to your own AI clients (Claude, Claude Code, ChatGPT, Cursor, Grok or any MCP client) through a single MCP server that checks every call.
+
+- **The app never calls a model and holds no model keys.** The thinking happens in AI subscriptions you already pay for.
+- **It starts empty.** You set up your company during onboarding, either with an AI client interviewing you or by hand. Nothing an AI creates counts until you accept it.
+- **Connecting an AI client is optional.** Every page works with zero clients.
+- **Revenue is never invented.** Revenue and paying customers stay *Unverified* until a real billing source is connected, and no AI client can write them.
+
+![Command Center with the demo data loaded](docs/screenshots/command-center.png)
+
+| Ecosystem map | AI Control (dark) | Onboarding: choose a client |
+| --- | --- | --- |
+| ![Ecosystem](docs/screenshots/ecosystem.png) | ![AI Control](docs/screenshots/ai-control.png) | ![Onboarding](docs/screenshots/onboarding.png) |
+
+The screenshots show the optional **demo data**: a made-up company with fictional businesses (Mergeboat, Postpuffin, Echofinch, Tackpin, Gridline and the proposed Leakwatch). None of them are real.
+
+## Stack
+
+- Next.js 16 (App Router), TypeScript, Tailwind CSS v4
+- [coss ui](https://coss.com/ui) components on Base UI (thin wrappers in `src/components/kit/`)
+- Postgres 17 with Drizzle ORM (`postgres.js` driver)
+- MCP server built on `@modelcontextprotocol/sdk`, stateless Streamable HTTP
+- Docker Compose for local development
+
+## Quick start (Docker)
+
+Requires Docker with Compose v2.
+
+```bash
+git clone https://github.com/Brotsky-LLC/brotsky-startup-factory.git
+cd brotsky-startup-factory
+cp .env.example .env
+docker compose up --build
+```
+
+Open http://localhost:3000. A fresh database sends you to onboarding. The `migrate` service applies migrations and refreshes the reference data (tool catalogue, stages, templates) on every start. It never adds or changes your company data. Data lives in the `factory-pgdata` volume.
+
+If port 3000 or 5432 is taken, set `APP_PORT` and/or `DB_PORT` in `.env` and update the port in `DATABASE_URL`. If the Compose network range `10.247.31.0/24` clashes with your network, set `FACTORY_SUBNET`.
+
+To look around with sample data first:
+
+```bash
+npm install
+npm run db:seed:demo   # replaces everything in the database with the labeled demo company
+npm run db:reset       # back to an empty factory
+```
+
+## Run with npm (database in Docker)
+
+Requires Node.js 22 or later.
+
+```bash
+cp .env.example .env
+npm install
+docker compose up -d db
+npm run db:migrate
+npm run dev                # http://localhost:3000
+```
+
+| Command | What it does |
+| --- | --- |
+| `npm run db:migrate` | Apply pending migrations and update reference data. Never touches company data |
+| `npm run db:reset` | Drop everything (the audit log included) and leave an empty factory. **Destroys your data** |
+| `npm run db:seed:demo` | Reset, then load the fictional demo company, labeled **Demo data** everywhere. **Destroys your data** |
+| `npm run db:generate` | Generate a migration after editing `src/db/schema.ts` |
+| `npm run typecheck`, `npm run lint`, `npm run build` | Checks |
+| `npm run mcp:smoke` | Drive the MCP server like an AI client and check its rules (app must be running) |
+| `npm run tunnel` | Public HTTPS URL for the local app via ngrok (see below) |
+
+## Onboarding
+
+1. **Company.** Your company name and your name. These are the only place the app gets them from.
+2. **AI client** *(optional).* Pick a client. The app shows what that client's current documentation confirms: remote MCP support and plans, transport, whether it can send a bearer header, whether it needs a public HTTPS URL, and whether it can run scheduled work. Anything not confirmed is marked *unverified* with its sources. Create a token for it: it is shown once and stored only as a SHA-256 hash.
+3. **Connect** *(optional).* The exact command, config file or connector fields for that client, with your token filled in. The indicator turns green on the first call.
+4. **Company setup.** Either paste the setup prompt into your AI client, which interviews you and creates records that wait for your review, or add businesses, organizations, relationships, shared costs and preferences yourself. Records you enter are accepted directly and marked as entered by you.
+5. **Routines** *(optional).* Adopt routine and playbook templates. A routine can be assigned to a client that supports scheduled work, or left unassigned, in which case it is clearly marked as not running.
+6. **Guardrails** and **Finish.** Default autonomy, an optional portfolio budget, approval policies.
+
+Every AI step has **Skip for now**. You can connect a client later from **AI Control** or **Settings → Open setup**.
+
+## Connecting AI clients
+
+The MCP endpoint is `POST /api/mcp` with `Authorization: Bearer <token>`. Each client gets its own token, so the audit log and routines know who is calling. A missing, unknown or revoked token gets `401`.
+
+For clients that cannot send a custom header, each token also works in the URL: `POST /api/mcp/t/<token>`. These URLs are per client, revocable and audited, and the app keeps them out of its request log. Treat such a URL like a password.
+
+| Client | How it connects | Public HTTPS URL needed |
+| --- | --- | --- |
+| Claude Code | `claude mcp add --transport http startup-factory <url> --header "Authorization: Bearer <token>"` | No, for local sessions |
+| Cursor | `mcpServers` entry with `url` and `headers` in `mcp.json` | No, for the desktop app |
+| Claude (web, desktop, mobile) | Custom connector with the token URL | Yes |
+| ChatGPT | Connector in developer mode with the token URL | Yes |
+| Grok | Remote MCP with the token URL | Yes |
+| Other | Generic URL plus header, or the token URL | Depends on the client |
+
+The app shows the exact, current instructions per client, with sources, in onboarding and in **AI Control → Clients and tokens**. Client capabilities change often. Check the linked documentation if something does not match.
+
+**Public URL for local development.** `npm run tunnel` runs `ngrok http ${APP_PORT:-3000}`. While it runs, the connect instructions use the public URL. Note that ngrok's local inspector (`http://127.0.0.1:4040`) records full request URLs, including any token URL.
+
+### What the MCP enforces
+
+- `start_run` returns `stop` or `go`. A `go` comes with a run id and the exact tools that run may use. Every other tool call needs that run id.
+- Calls are refused when the run is closed or belongs to another client, the tool is not on the routine's list, the autonomy level is too low, the client is read-only, or emergency stop is on.
+- Revenue, customers and paid conversions are never writable. Stage moves pass the same gate as the UI. Costs are labeled `actual` or `estimate`.
+- There is no approve tool. Requests land in the Approval Center for the founder.
+- Every call, allowed or refused, is appended to `audit_log`. A database trigger blocks updates and deletes on that table.
+
+`npm run mcp:smoke` exercises all of this against a running app and cleans up after itself.
+
+## Deploy
+
+Planned target: Vercel with a Neon Postgres database. Run migrations as a deliberate step (`DATABASE_URL=<neon url> npm run db:migrate`), not at build time. Do not expose a deployment publicly without authentication in front of the pages. Full deployment notes will be added here.
+
+## What is real and what is simulated
+
+Real and persisted: your edits and decisions, accepted records, approvals and policies, stage moves and the stage gate, budgets, routines, templates, client tokens, knowledge entries, notifications, the MCP server and the audit log.
+
+Not real, and labeled in the UI:
+
+- **Integrations** (Stripe, GitHub, Vercel and others) are not connected. No credentials are stored, and nothing is purchased, posted, emailed or deployed.
+- **Revenue and customers** are *Unverified* until a billing source is connected, which does not exist yet.
+- **Playbook execution and launch workflows** run only as simulations in demo mode.
+- **Demo data**: the fictional portfolio, its walkthrough, scenario projections, agent stats, history charts and plan prices.
+- **The Assistant panel** gives scripted answers. It makes no model calls.
+- **"Connected"** means a client has a valid token and has called in. The app cannot see a client's own configuration.
+
+## How it works
+
+- Each page is a server route that loads a snapshot of the database; the views are client components.
+- Every change goes through a server action into one engine (`src/server/engine.ts`, plus `setup.ts` and `manual.ts`) inside a transaction.
+- Open tabs call `POST /api/tick` while visible. It advances simulated runs and refreshes the page when anything changed, including changes an AI client made.
+- Every record carries its provenance: entered by the founder, created by a client in a given run, or demo data, and whether it is pending or accepted.
+
+```
+src/app/(app)/…        one folder per page
+src/app/onboarding     onboarding (no app shell)
+src/app/actions.ts     server actions
+src/app/api/mcp        MCP endpoint (header token), /t/[token] (token in URL)
+src/server/            engine, setup, manual entry, MCP tools, snapshot
+src/data/clients.ts    per-client capabilities with sources
+src/views/             page views
+src/db/                schema, reference data, demo data
+drizzle/               SQL migrations
+scripts/               migrate, reset, demo seed, MCP smoke test
+```
+
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE) © Brotsky, LLC

@@ -1,0 +1,59 @@
+# Startup Factory: local stack. `docker compose up` starts Postgres, runs migrations
+# and loads the reference data (no business data), then serves the app. It opens on onboarding.
+# Host ports come from .env (DB_PORT, APP_PORT) so they can move if 5432 or 3000 is taken.
+name: brotsky-startup-factory
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: factory
+      POSTGRES_PASSWORD: factory
+      POSTGRES_DB: factory
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - factory-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U factory -d factory"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    build:
+      context: .
+      target: tools
+    environment:
+      DATABASE_URL: postgres://factory:factory@db:5432/factory
+    command: ["sh", "-c", "npm run db:migrate"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  web:
+    build:
+      context: .
+      target: runner
+    environment:
+      DATABASE_URL: postgres://factory:factory@db:5432/factory
+      PORT: 3000
+      HOSTNAME: 0.0.0.0
+    ports:
+      - "${APP_PORT:-3000}:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  factory-pgdata:
+
+# An explicit subnet, so the stack still starts when Docker's default address pools are used up
+# by other projects (override with FACTORY_SUBNET if it clashes with something on your machine).
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${FACTORY_SUBNET:-10.247.31.0/24}

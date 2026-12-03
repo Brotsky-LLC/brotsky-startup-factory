@@ -1,0 +1,79 @@
+'use server'
+/**
+ * Server actions: the only way the browser changes Factory state. Each one runs the shared engine
+ * inside a transaction, so the same rules (stage gates, audit entries, emergency stop) apply here
+ * and in the Factory MCP server.
+ */
+import { cookies } from 'next/headers'
+import * as E from '@/server/engine'
+import * as Setup from '@/server/setup'
+import * as Manual from '@/server/manual'
+import type { Stage } from '@/data/core'
+import type { OppStatus } from '@/data/opportunities'
+import type { Approval, Experiment, Policy } from '@/data/misc'
+import type { Routine } from '@/data/agents'
+import type { Playbook } from '@/data/workflows'
+import type { ClientId } from '@/data/control'
+
+export type ActionResult<T = undefined> = E.Result<T>
+
+const run = <T,>(fn: (t: E.Tx) => Promise<E.Result<T>>) => E.tx(fn)
+
+export async function moveStageAction(id: string, stage: Stage) { return run((t) => E.moveStage(t, id, stage)) }
+export async function setOppStatusAction(id: string, status: OppStatus) { return run((t) => E.setOppStatus(t, id, status)) }
+export async function decideApprovalAction(id: string, status: Approval['status'], note?: string, newCost?: number) { return run((t) => E.decideApproval(t, id, status, note, newCost)) }
+export async function launchBusinessAction(bizId: string) { return run((t) => E.launchBusinessAction(t, bizId)) }
+export async function createBusinessAction(name: string, description: string, budget: number) { return run((t) => E.createBusiness(t, name, description, budget)) }
+export async function updateBizAction(id: string, p: E.BizPatch) { return run((t) => E.updateBiz(t, id, p)) }
+export async function addExperimentAction(e: Omit<Experiment, 'id'>) { return run((t) => E.addExperiment(t, e)) }
+export async function updateExperimentAction(id: string, p: E.ExpPatch) { return run((t) => E.updateExperiment(t, id, p)) }
+export async function updateAgentAction(id: string, p: E.AgentPatch) { return run((t) => E.updateAgent(t, id, p)) }
+export async function updateRoutineAction(id: string, p: Partial<Omit<Routine, 'id'>>) { return run((t) => E.updateRoutine(t, id, p)) }
+export async function addRoutineAction() { return run((t) => E.addRoutine(t)) }
+export async function setRoutineClientAction(id: string, clientId: ClientId | null) { return run((t) => E.setRoutineClient(t, id, clientId)) }
+export async function setRoutineSetupAction(id: string, done: boolean) { return run((t) => E.setRoutineSetup(t, id, done)) }
+export async function setClientAccessAction(id: ClientId, p: Partial<{ connected: boolean; write: boolean }>) { return run((t) => E.setClientAccess(t, id, p)) }
+export async function updatePolicyAction(id: string, p: Partial<Pick<Policy, 'enabled' | 'limit'>>) { return run((t) => E.updatePolicy(t, id, p)) }
+export async function addPolicyAction(p: Omit<Policy, 'id' | 'handled'>) { return run((t) => E.addPolicy(t, p)) }
+export async function requestSunsetAction(bizId: string) { return run((t) => E.requestSunset(t, bizId)) }
+export async function updatePlaybookAction(id: string, p: Partial<Omit<Playbook, 'id'>>) { return run((t) => E.updatePlaybook(t, id, p)) }
+export async function duplicatePlaybookAction(id: string) { return run((t) => E.duplicatePlaybook(t, id)) }
+export async function addPlaybookAction() { return run((t) => E.addPlaybook(t)) }
+export async function executePlaybookAction(pbId: string, bizId: string) { return run((t) => E.executePlaybook(t, pbId, bizId)) }
+export async function addKnowledgeAction(k: { title: string; type: string; summary: string }) { return run((t) => E.addKnowledge(t, k)) }
+export async function setStageConfigAction(stage: Stage, p: Partial<{ entry: string[]; exit: string[]; approvals: string[] }>) { return run((t) => E.setStageConfig(t, stage, p)) }
+export async function markNotesReadAction() { return run((t) => E.markNotesRead(t)) }
+export async function toggleRunAction(id: string) { return run((t) => E.toggleRun(t, id)) }
+export async function approveTaskAction(runId: string, taskId: string) { return run((t) => E.approveTask(t, runId, taskId)) }
+export async function fastForwardAction(runId: string) { return run((t) => E.fastForward(t, runId)) }
+export async function dispatchRemediationAction(id: string) { return run((t) => E.dispatchRemediation(t, id)) }
+export async function toggleEmergencyAction() { return run((t) => E.toggleEmergency(t)) }
+export async function simGoAction(step: number) { return run((t) => E.simGo(t, step)) }
+export async function resetSimAction() { return run((t) => E.resetSim(t)) }
+export async function setValidationReviewedAction() { return run((t) => E.setValidationReviewed(t)) }
+export async function setTimeZoneAction(tz: string) { await E.tx((t) => E.setTimeZone(t, tz)) }
+
+/** UI preferences that the server needs for the first render (no flash on reload). */
+export async function setPrefAction(name: 'bsf-theme' | 'bsf-scenario' | 'bsf-sim-open', value: string) {
+  const allowed: Record<string, string[]> = { 'bsf-theme': ['light', 'dark'], 'bsf-scenario': ['actual', 'sim'], 'bsf-sim-open': ['1', '0'] }
+  if (!allowed[name]?.includes(value)) return
+  ;(await cookies()).set(name, value, { path: '/', maxAge: 60 * 60 * 24 * 365, sameSite: 'lax' })
+}
+
+// Onboarding, MCP tokens, review of AI-created records, template library
+export async function saveCompanyAction(p: { companyName: string; founderName: string }) { return run((t) => Setup.saveCompany(t, p)) }
+export async function saveBriefAction(brief: string) { return run((t) => Setup.saveBrief(t, brief)) }
+export async function setOnboardingStepAction(step: number) { return run((t) => Setup.setOnboardingStep(t, step)) }
+export async function saveGuardrailsAction(p: { defaultAutonomy: 1 | 2 | 3 | 4; portfolioBudget: number | null; policies: Record<string, boolean> }) { return run((t) => Setup.saveGuardrails(t, p)) }
+export async function finishOnboardingAction() { return run((t) => Setup.finishOnboarding(t)) }
+export async function createTokenAction(clientId: ClientId, label?: string) { return run((t) => Setup.createToken(t, clientId, label)) }
+export async function revokeTokenAction(id: string) { return run((t) => Setup.revokeToken(t, id)) }
+export async function acceptRecordAction(kind: Setup.ReviewKind, id: string) { return run((t) => Setup.acceptRecord(t, kind, id)) }
+export async function deleteRecordAction(kind: Setup.ReviewKind, id: string) { return run((t) => Setup.deleteRecord(t, kind, id)) }
+export async function editRecordAction(kind: Setup.ReviewKind, id: string, patch: Record<string, unknown>) { return run((t) => Setup.editRecord(t, kind, id, patch)) }
+export async function acceptAllAction() { return run((t) => Setup.acceptAll(t)) }
+export async function setTemplateAction(kind: Setup.TemplateKind, id: string, adopt: boolean, clientId?: ClientId | null) { return run((t) => Setup.setTemplate(t, kind, id, adopt, clientId)) }
+
+// Manual setup (no AI client needed) and naming the "Other" client
+export async function addRecordAction(kind: Manual.ManualKind, input: unknown) { return run((t) => Manual.addRecord(t, kind, input)) }
+export async function renameClientAction(id: ClientId, name: string) { return run((t) => Setup.renameClient(t, id, name)) }

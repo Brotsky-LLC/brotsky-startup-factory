@@ -1,0 +1,7 @@
+node_modules
+.next
+.git
+.env
+prototype
+startup-factory-prototype.tar.gz
+*.log

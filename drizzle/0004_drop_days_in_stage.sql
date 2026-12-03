@@ -1,0 +1,1 @@
+ALTER TABLE "businesses" DROP COLUMN "days_in_stage";

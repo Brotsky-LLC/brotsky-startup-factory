@@ -1,0 +1,800 @@
+import 'server-only'
+/**
+ * The Factory MCP server. AI clients the founder already pays for (Claude, ChatGPT, Cursor) reach
+ * factory data only through these tools. The factory never calls a model and holds no model keys.
+ *
+ * Every tool call goes through the same checks, in order:
+ *   1. Emergency stop is off and the calling client is connected.
+ *   2. The call belongs to an open run (start_run hands out the run_id), owned by this client.
+ *   3. The routine is enabled, the tool is on that routine's list, and the routine's autonomy level
+ *      is at or above the tool's minimum.
+ *   4. Write tools need a client with write access.
+ *   5. Data rules: revenue, customers and paid conversions are never writable; stage moves pass the
+ *      stage gate; costs carry a basis; claims carry evidence or assumption.
+ * Every call, allowed or refused, is appended to the audit log (which the database keeps
+ * append-only). There is deliberately no tool that approves anything.
+ */
+import { Server } from '@modelcontextprotocol/sdk/server/index.js'
+import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js'
+import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import * as z from 'zod/v4'
+import { and, asc, desc, eq, ilike, or, sql } from 'drizzle-orm'
+import * as s from '@/db/schema'
+import * as E from '@/server/engine'
+import type { Tx } from '@/server/engine'
+import { STAGES, type Stage } from '@/data/core'
+import * as Setup from '@/server/setup'
+import { CRITERIA, weighted, type CriterionKey } from '@/data/opportunities'
+import { buildRoutinePrompt } from '@/lib/routine-prompt'
+
+type ClientRow = typeof s.aiClients.$inferSelect
+type RunRow = typeof s.routineRuns.$inferSelect
+type RoutineRow = typeof s.routines.$inferSelect
+type ToolRow = typeof s.factoryTools.$inferSelect
+
+/** A call the rules turned down. The message goes back to the client and into the audit log. */
+class Refusal extends Error {}
+const refuse = (reason: string): never => { throw new Refusal(reason) }
+
+interface Ctx { t: Tx; client: ClientRow; run: RunRow | null; routine: RoutineRow | null; tool: ToolRow; company: string; demo: boolean }
+/** The onboarding routine. Anything created in one of its runs waits for the founder's review. */
+const SETUP = 'r-setup'
+const inSetup = (ctx: Pick<Ctx, 'run'>) => ctx.run?.routineId === SETUP
+interface Def<S extends z.ZodObject = z.ZodObject> {
+  schema: S
+  /** Fields that exist in the data but are never writable through this tool, with the reason. */
+  forbidden?: Record<string, string>
+  handle: (ctx: Ctx, input: z.infer<S>) => Promise<unknown>
+}
+const def = <S extends z.ZodObject>(d: Def<S>) => d as unknown as Def
+
+/** Run bookkeeping stays possible for read-only clients, so a run can always be closed. */
+const BOOKKEEPING = new Set(['start_run', 'log_run_step', 'finish_run'])
+const runId = z.string().describe('The run_id returned by start_run')
+const bizId = z.string().describe('Business id, for example "mergeboat"')
+const NO_REVENUE = 'Revenue and customers are recorded only by a connected billing source. No AI client can write them.'
+const NO_PAID = 'Paid conversions are recorded only by a connected billing source. Sign-ups and replies are inputs, never revenue.'
+
+// ---------------------------------------------------------------------------------------------
+// Labeled reads
+// ---------------------------------------------------------------------------------------------
+
+type Biz = typeof s.businesses.$inferSelect
+function ownership(b: Biz, company: string) {
+  if (b.kind === 'proposed') return 'Unvalidated opportunity. Not a business yet.'
+  if (b.kind === 'internal') return `Internal infrastructure owned by ${company}. Savings are never counted as revenue.`
+  return `Owned by ${company}`
+}
+function revenueOf(b: Biz) {
+  if (b.kind === 'proposed') return { mrr: { value: null, basis: 'not applicable' }, customers: { value: null, basis: 'not applicable' } }
+  if (b.revenueConnected && b.mrr !== null) return { mrr: { value: b.mrr, basis: 'actual' }, customers: { value: b.customers, basis: 'actual' } }
+  return { mrr: { value: null, basis: 'unverified', note: 'No billing source connected' }, customers: { value: null, basis: 'unverified', note: 'No billing source connected' } }
+}
+const costTotal = (b: Biz) => (b.costs ? b.costs.infra + b.costs.ai + b.costs.marketing + b.costs.tools : null)
+const daysSince = (d: Date) => Math.max(0, Math.floor((Date.now() - d.getTime()) / 86_400_000))
+/** Where a stored record came from, as the client should report it. */
+const origin = (b: { source: string; sourceRunId: string | null }) => (b.source === 'founder' ? 'founder' : b.source === 'demo' ? 'demo data' : `${b.source}${b.sourceRunId ? ` run ${b.sourceRunId}` : ''}`)
+function bizSummary(b: Biz, company: string) {
+  const total = costTotal(b)
+  return {
+    id: b.id, name: b.name, kind: b.kind, ownership: ownership(b, company), simulated: b.simulated,
+    review: b.review, recorded_by: origin(b),
+    stage: { value: b.stage, basis: b.source === 'demo' ? 'sample' : 'recorded' }, health: b.health, autonomy: `L${b.autonomy}`,
+    ...revenueOf(b),
+    monthly_cost: total === null ? { value: null, basis: 'not recorded' } : { value: total, basis: b.costsBasis ?? 'estimate' },
+    budget: b.budget === null ? { value: null, basis: 'not set' } : { value: b.budget, basis: 'set by founder' },
+    next_action: b.nextAction || null, blockers: b.blockers,
+  }
+}
+
+/** A business the tool may act on. Records waiting for review are reachable only from the setup run. */
+async function bizOr(t: Tx, id: string, opts: { pending?: boolean } = {}) {
+  const [b] = await t.select().from(s.businesses).where(eq(s.businesses.id, id))
+  if (!b) refuse(`No business with id "${id}".`)
+  if (b.review === 'pending' && !opts.pending) refuse(`${b.name} is waiting for the founder's review. It can be used once it is accepted.`)
+  return b
+}
+
+async function approvalRequest(ctx: Ctx, a: { id?: string; title: string; type: string; biz: string; rationale: string; evidence?: string[]; cost: number; benefit: string; risks?: string[]; alternatives?: string[]; noAction: string; priority?: 'high' | 'medium' | 'low' }) {
+  const id = a.id ?? E.uid('ap')
+  await ctx.t.insert(s.approvals).values({
+    id, title: a.title, type: a.type, agentId: ctx.routine?.agentId ?? 'coo', biz: a.biz, rationale: a.rationale, evidence: a.evidence ?? [], cost: a.cost,
+    benefit: a.benefit, risks: a.risks ?? [], alternatives: a.alternatives ?? [], noAction: a.noAction, priority: a.priority ?? 'medium', status: 'pending',
+    age: 'Just now', source: ctx.client.id,
+  })
+  await E.notify(ctx.t, 'New approval request', `${ctx.client.name}: ${a.title}`, 'approvals', 'info')
+  return { approval_id: id, status: 'pending', note: 'Only the founder can decide this, in the Approval Center. Check back with get_approval_decision.' }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The tools. Names, modes and minimum autonomy come from the factory_tools table.
+// ---------------------------------------------------------------------------------------------
+
+const TOOLS: Record<string, Def> = {
+  // Businesses and stages
+  get_portfolio_summary: def({
+    schema: z.object({ run_id: runId }).strict(),
+    async handle({ t, company }) {
+      const [biz, ents, shared, settings] = await Promise.all([
+        t.select().from(s.businesses).where(eq(s.businesses.review, 'accepted')).orderBy(asc(s.businesses.sortOrder)),
+        t.select().from(s.entities).where(eq(s.entities.review, 'accepted')).orderBy(asc(s.entities.sortOrder)),
+        t.select().from(s.sharedCosts).where(eq(s.sharedCosts.review, 'accepted')),
+        t.select().from(s.settings).where(eq(s.settings.id, 1)),
+      ])
+      const owned = biz.filter((b) => b.kind === 'owned')
+      const known = biz.map(costTotal).filter((v): v is number => v !== null)
+      const opex = known.length || shared.length ? known.reduce((n, v) => n + v, 0) + shared.reduce((n, c) => n + c.amount, 0) : null
+      return {
+        read_me: 'Every figure carries a basis: actual, estimate, sample, unverified, not recorded or not applicable. Never restate an unverified or missing figure as a number.',
+        company,
+        emergency_stop: settings[0]?.emergencyStop ?? false,
+        totals: {
+          revenue: { value: null, basis: 'unverified', note: `${owned.filter((b) => b.revenueConnected).length} of ${owned.length} billing sources connected` },
+          paying_customers: { value: null, basis: 'unverified', note: 'None verified. None invented.' },
+          operating_expenses_per_month: opex === null ? { value: null, basis: 'not recorded' } : { value: opex, basis: 'estimate', note: `Costs known for ${known.length} of ${biz.length} businesses, plus shared costs` },
+        },
+        businesses: biz.map((b) => bizSummary(b, company)),
+        not_owned_by_company: ents.filter((e) => e.kind === 'external').map((e) => ({ id: e.id, name: e.name, note: e.description })),
+      }
+    },
+  }),
+  get_business: def({
+    schema: z.object({ run_id: runId, business_id: bizId }).strict(),
+    async handle({ t, company, demo }, i) {
+      const b = await bizOr(t, i.business_id)
+      const exps = await t.select().from(s.experiments).where(eq(s.experiments.biz, b.id))
+      const reported = demo ? 'sample' : 'reported'
+      return {
+        ...bizSummary(b, company), tagline: b.tagline, description: b.description, url: b.url, objectives: b.objectives, risks: b.risks,
+        costs: b.costs ? { ...b.costs, basis: b.costsBasis ?? 'estimate' } : { value: null, basis: 'not recorded' },
+        founder_hours_per_week: b.founderHours === null ? { value: null, basis: 'not recorded' } : { value: b.founderHours, basis: demo ? 'sample' : 'founder' },
+        days_in_stage: daysSince(b.stageSince),
+        metrics: { basis: reported, progress: b.progress, growth: b.growth, engineering: b.eng },
+        experiments: exps.map((e) => ({ id: e.id, name: e.name, status: e.status, channel: e.channel, budget: e.budget, spent: e.spent })),
+      }
+    },
+  }),
+  // Company setup (onboarding). Everything created here waits for the founder's review.
+  get_setup_status: def({
+    schema: z.object({ run_id: runId }).strict(),
+    async handle({ t, company }) {
+      const [[st], biz, ents, rels, know, shared, routines, agents, playbooks, policies] = await Promise.all([
+        t.select().from(s.settings).where(eq(s.settings.id, 1)),
+        t.select().from(s.businesses).orderBy(asc(s.businesses.sortOrder)),
+        t.select().from(s.entities).orderBy(asc(s.entities.sortOrder)),
+        t.select().from(s.relationships),
+        t.select().from(s.knowledge).where(eq(s.knowledge.type, 'Founder preference')),
+        t.select().from(s.sharedCosts),
+        t.select().from(s.routines).orderBy(asc(s.routines.sortOrder)),
+        t.select().from(s.agents),
+        t.select().from(s.playbooks).orderBy(asc(s.playbooks.sortOrder)),
+        t.select().from(s.policies),
+      ])
+      const tpl = <R extends { id: string; state: string }>(rows: R[], f: (r: R) => Record<string, unknown>) => rows.map((r) => ({ id: r.id, state: r.state, ...f(r) }))
+      return {
+        read_me: 'Create only what the founder told you. Leave out any value they did not give you: missing is better than invented. Revenue, customers and paid conversions cannot be written by any AI client.',
+        company: { id: 'company', name: company, founder: st?.founderName ?? null, note: 'The founder’s own company. Use "company" as the id in set_relationship.' },
+        founder_brief: st?.brief || null,
+        onboarding_finished: Boolean(st?.onboardedAt),
+        existing: {
+          businesses: biz.map((b) => ({ id: b.id, name: b.name, kind: b.kind, stage: b.stage, review: b.review, recorded_by: origin(b), budget: b.budget, monthly_costs: b.costs, costs_basis: b.costsBasis })),
+          organizations: ents.map((e) => ({ id: e.id, name: e.name, kind: e.kind, review: e.review, recorded_by: origin(e) })),
+          relationships: rels.map((r) => ({ from: r.from, to: r.to, type: r.type, label: r.label, review: r.review })),
+          founder_preferences: know.map((k) => ({ id: k.id, title: k.title, summary: k.summary, review: k.review })),
+          shared_costs: shared.map((c) => ({ id: c.id, name: c.name, category: c.category, amount: c.amount, basis: c.basis, review: c.review })),
+        },
+        options: {
+          business_kinds: { owned: 'A business the company owns and runs', internal: 'Internal infrastructure the company owns. Savings are never revenue', proposed: 'An idea or venture not validated yet' },
+          organization_kinds: { client: 'A consulting or services client', external: 'An organization the company works with but does not own', channel: 'A distribution or marketing channel' },
+          stages: STAGES,
+          relationship_types: ['ownership', 'infrastructure', 'data', 'marketing', 'external'],
+        },
+        templates: {
+          note: 'Built-in starting points. Suggest the ones that fit with suggest_template; the founder adopts or dismisses them.',
+          routines: tpl(routines.filter((r) => r.id !== SETUP), (r) => ({ name: r.name, schedule: r.schedule, agent_role: r.agentId })),
+          agent_roles: tpl(agents, (a) => ({ role: a.role })),
+          playbooks: tpl(playbooks, (p) => ({ name: p.name, category: p.category })),
+          approval_policies: tpl(policies.filter((p) => !p.locked), (p) => ({ name: p.name })),
+        },
+      }
+    },
+  }),
+  create_business: def({
+    schema: z.object({
+      run_id: runId,
+      id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,39}$/).optional().describe('Short lowercase id. Derived from the name when left out'),
+      name: z.string().min(1).max(80),
+      kind: z.enum(['owned', 'internal', 'proposed']).describe('owned: a business the company runs. internal: infrastructure it owns. proposed: an idea not validated yet'),
+      stage: z.enum(STAGES as unknown as [Stage, ...Stage[]]).describe('Lifecycle stage, as the founder described it'),
+      tagline: z.string().max(140).optional(),
+      description: z.string().min(1).max(1200),
+      url: z.string().url().max(300).optional(),
+      monthly_costs: z.object({ infra: z.number().min(0).max(100000).optional(), ai: z.number().min(0).max(100000).optional(), marketing: z.number().min(0).max(100000).optional(), tools: z.number().min(0).max(100000).optional() }).strict().optional().describe('Only the costs the founder gave you'),
+      costs_basis: z.enum(['actual', 'estimate']).optional().describe('Required with monthly_costs'),
+      budget: z.number().min(0).max(1000000).optional().describe('Monthly budget, if the founder set one'),
+      founder_hours_per_week: z.number().min(0).max(100).optional(),
+      next_action: z.string().max(400).optional(),
+    }).strict(),
+    forbidden: { mrr: NO_REVENUE, revenue: NO_REVENUE, customers: NO_REVENUE, paying_customers: NO_REVENUE, revenue_connected: NO_REVENUE, paid: NO_PAID, health: 'Health starts unknown and is set from real signals later.' },
+    async handle(ctx, i) {
+      const { t, client, run } = ctx
+      const id = i.id ?? Setup.slug(i.name)
+      if (!id) refuse('Give the business a name with letters or digits.')
+      if (await Setup.idTaken(t, id)) refuse(`The id "${id}" is taken. Pass a different id.`)
+      const gate = E.stageGate({ name: i.name, kind: i.kind, customers: null }, i.stage)
+      if (gate) refuse(gate)
+      if (i.monthly_costs && !i.costs_basis) refuse('Label monthly_costs with costs_basis: actual or estimate.')
+      const costs = i.monthly_costs ? { infra: 0, ai: 0, marketing: 0, tools: 0, ...i.monthly_costs } : null
+      await t.insert(s.businesses).values({
+        id, sortOrder: await Setup.nextSort(t, s.businesses), name: i.name, kind: i.kind, url: i.url ?? null, mark: Setup.initials(i.name), hue: Setup.hueOf(i.name),
+        tagline: i.tagline ?? '', description: i.description, ecosystemRole: '', stage: i.stage, progress: null, autonomy: 1, health: 'unknown', reviewClass: 'Experiment',
+        budget: i.budget ?? null, costs, costsBasis: costs ? i.costs_basis! : null, revenueConnected: false, mrr: null, customers: null, founderHours: i.founder_hours_per_week ?? null,
+        agentIds: [], blockers: [], nextAction: i.next_action ?? '', ageDays: null, objectives: [], risks: [], growth: null, eng: null, sim: null, simulated: false, internalSavingsHrs: null,
+        source: client.id, sourceRunId: run!.id, review: 'pending',
+      })
+      if (costs) for (const [category, amount] of Object.entries(i.monthly_costs!)) await t.insert(s.costEntries).values({ biz: id, category, amount: amount!, basis: i.costs_basis!, note: 'Recorded during company setup', source: client.id })
+      await Setup.logAiCreate(t, client, `the business ${i.name}`)
+      return { business_id: id, review: 'pending', note: 'Waits for the founder to accept, edit or delete it. Revenue and customers stay unverified until a billing source is connected.' }
+    },
+  }),
+  create_entity: def({
+    schema: z.object({
+      run_id: runId,
+      id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,39}$/).optional(),
+      name: z.string().min(1).max(80),
+      kind: z.enum(['client', 'external', 'channel']).describe('client: a consulting or services client. external: an organization the company works with but does not own. channel: a distribution or marketing channel'),
+      tagline: z.string().max(140).optional(),
+      description: z.string().min(1).max(1200),
+      url: z.string().url().max(300).optional(),
+    }).strict(),
+    forbidden: { revenue: 'Consulting income is not tracked here. Nothing on the ecosystem map counts as product revenue.', mrr: NO_REVENUE, customers: NO_REVENUE },
+    async handle({ t, client, run }, i) {
+      const id = i.id ?? Setup.slug(i.name)
+      if (!id) refuse('Give the organization a name with letters or digits.')
+      if (await Setup.idTaken(t, id)) refuse(`The id "${id}" is taken. Pass a different id.`)
+      await t.insert(s.entities).values({ id, sortOrder: await Setup.nextSort(t, s.entities), name: i.name, kind: i.kind, url: i.url ?? null, mark: Setup.initials(i.name), hue: Setup.hueOf(i.name), tagline: i.tagline ?? '', description: i.description, source: client.id, sourceRunId: run!.id, review: 'pending' })
+      await Setup.logAiCreate(t, client, `the organization ${i.name}`)
+      return { entity_id: id, review: 'pending' }
+    },
+  }),
+  set_relationship: def({
+    schema: z.object({
+      run_id: runId,
+      from: z.string().describe('Id of a business or organization, or "company" for the founder’s company'),
+      to: z.string().describe('Id of a business or organization, or "company"'),
+      type: z.enum(['ownership', 'infrastructure', 'data', 'marketing', 'external']),
+      label: z.string().min(2).max(80).describe('Short label for the line, for example "Owns" or "Shares hosting"'),
+    }).strict(),
+    async handle({ t, client, run }, i) {
+      if (i.from === i.to) refuse('A relationship needs two different records.')
+      for (const id of [i.from, i.to]) {
+        if (id === 'company' || id === 'factory') continue
+        const [b] = await t.select({ id: s.businesses.id }).from(s.businesses).where(eq(s.businesses.id, id))
+        const [e] = await t.select({ id: s.entities.id }).from(s.entities).where(eq(s.entities.id, id))
+        if (!b && !e) refuse(`No business or organization with id "${id}". Create it first.`)
+      }
+      const [dup] = await t.select().from(s.relationships).where(and(eq(s.relationships.from, i.from), eq(s.relationships.to, i.to), eq(s.relationships.type, i.type)))
+      if (dup) return { relationship_id: dup.id, review: dup.review, note: 'This relationship already exists.' }
+      const id = E.uid('rel')
+      await t.insert(s.relationships).values({ id, from: i.from, to: i.to, type: i.type, label: i.label, source: client.id, sourceRunId: run!.id, review: 'pending' })
+      return { relationship_id: id, review: 'pending' }
+    },
+  }),
+  set_budget: def({
+    schema: z.object({ run_id: runId, business_id: bizId, monthly_budget: z.number().min(0).max(1000000).nullable().describe('Dollars per month, or null to clear') }).strict(),
+    async handle({ t }, i) {
+      const b = await bizOr(t, i.business_id, { pending: true })
+      if (b.review !== 'pending') refuse(`${b.name} is accepted. Its budget changes only through propose_budget_change and the founder's approval.`)
+      await t.update(s.businesses).set({ budget: i.monthly_budget }).where(eq(s.businesses.id, b.id))
+      return { business_id: b.id, budget: i.monthly_budget, review: 'pending' }
+    },
+  }),
+  suggest_template: def({
+    schema: z.object({
+      run_id: runId, kind: z.enum(['routine', 'agent', 'playbook', 'policy']), template_id: z.string(),
+      reason: z.string().min(3).max(400).describe('Why it fits this company, in one or two sentences'),
+    }).strict(),
+    async handle({ t, client }, i) {
+      const table = { routine: s.routines, agent: s.agents, playbook: s.playbooks, policy: s.policies }[i.kind]
+      const [row] = (await t.select().from(table).where(eq(table.id, i.template_id))) as { id: string; state: string; name?: string; role?: string; locked?: boolean }[]
+      if (!row) refuse(`No ${i.kind} template with id "${i.template_id}". get_setup_status lists them.`)
+      if (row.state === 'adopted' || row.locked) return { template_id: row.id, state: 'adopted', note: 'Already in use.' }
+      await t.update(table).set({ state: 'suggested', suggestedBy: client.id } as never).where(eq(table.id, row.id))
+      await E.logActivity(t, { agentId: 'coo', biz: 'portfolio', text: `${client.name} suggested the ${i.kind} “${row.name ?? row.role ?? row.id}”: ${i.reason}`, kind: 'info' })
+      return { template_id: row.id, state: 'suggested', note: 'The founder adopts or dismisses it during onboarding.' }
+    },
+  }),
+
+  update_business: def({
+    schema: z.object({
+      run_id: runId, business_id: bizId,
+      health: z.enum(['healthy', 'watch', 'at-risk', 'unknown']).optional(),
+      objectives: z.array(z.string().min(1)).max(8).optional(),
+      next_action: z.string().min(1).max(400).optional(),
+    }).strict(),
+    forbidden: {
+      mrr: NO_REVENUE, customers: NO_REVENUE, revenue: NO_REVENUE, revenue_connected: NO_REVENUE,
+      stage: 'Use move_stage, which checks the stage gate.', budget: 'Budgets change only by founder approval. Use propose_budget_change.',
+    },
+    async handle({ t, client, company }, i) {
+      const b = await bizOr(t, i.business_id)
+      if (b.kind === 'external') refuse(`${b.name} is not owned by ${company}.`)
+      const patch: Partial<Biz> = {}
+      if (i.health) patch.health = i.health
+      if (i.objectives) patch.objectives = i.objectives
+      if (i.next_action) patch.nextAction = i.next_action
+      if (!Object.keys(patch).length) refuse('Nothing to change. Pass health, objectives or next_action.')
+      await t.update(s.businesses).set(patch).where(eq(s.businesses.id, b.id))
+      await E.logActivity(t, { agentId: 'coo', biz: b.id, text: `${client.name} updated ${b.name}: ${Object.keys(patch).join(', ')}`, kind: 'info' })
+      return { business_id: b.id, changed: Object.keys(patch) }
+    },
+  }),
+  move_stage: def({
+    schema: z.object({ run_id: runId, business_id: bizId, stage: z.enum(STAGES as unknown as [Stage, ...Stage[]]) }).strict(),
+    async handle({ t, client }, i) {
+      const b = await bizOr(t, i.business_id)
+      if (b.stage === i.stage) refuse(`${b.name} is already in ${i.stage}.`)
+      const gate = E.stageGate(b, i.stage)
+      if (gate) refuse(gate)
+      await E.moveStage(t, b.id, i.stage, client.name)
+      return { business_id: b.id, from: b.stage, to: i.stage }
+    },
+  }),
+
+  // Opportunities
+  list_opportunities: def({
+    schema: z.object({ run_id: runId, status: z.enum(['new', 'saved', 'researching', 'rejected', 'approved']).optional() }).strict(),
+    async handle({ t }, i) {
+      const rows = await t.select().from(s.opportunities).where(i.status ? eq(s.opportunities.status, i.status) : undefined).orderBy(asc(s.opportunities.sortOrder))
+      return {
+        read_me: 'Scores are research output. Claims inside each opportunity are tagged evidence or assumption. Rejected ideas are not re-recommended without new evidence.',
+        opportunities: rows.map((o) => ({ id: o.id, name: o.name, concept: o.concept, status: o.status, score: weighted(o.scores), week: o.week, idea_of_the_week: o.ideaOfWeek, depth: o.depth })),
+      }
+    },
+  }),
+  save_opportunity: def({
+    schema: z.object({
+      run_id: runId,
+      opportunity_id: z.string().optional().describe('Pass to add claims to an existing opportunity'),
+      name: z.string().min(1).max(80), concept: z.string().min(1).max(400), problem: z.string().min(1).max(600), icp: z.string().min(1).max(200),
+      signal: z.string().max(300).optional(),
+      claims: z.array(z.object({ text: z.string().min(1), basis: z.enum(['evidence', 'assumption']), source: z.string().optional() }).strict()).min(1).describe('Every claim is tagged evidence or assumption'),
+      scores: z.record(z.enum(CRITERIA.map((c) => c.key) as [CriterionKey, ...CriterionKey[]]), z.number().min(0).max(100)).optional(),
+    }).strict(),
+    async handle({ t }, i) {
+      if (i.opportunity_id) {
+        const [o] = await t.select().from(s.opportunities).where(eq(s.opportunities.id, i.opportunity_id))
+        if (!o) refuse(`No opportunity with id "${i.opportunity_id}".`)
+        if (o.status === 'rejected') refuse(`${o.name} was rejected by the founder. Record new evidence in the knowledge base and ask with request_approval instead.`)
+        await t.update(s.opportunities).set({ concept: i.concept, problem: i.problem, icp: i.icp, demand: [...o.demand, ...i.claims], ...(i.scores ? { scores: { ...o.scores, ...i.scores } } : {}) }).where(eq(s.opportunities.id, o.id))
+        return { opportunity_id: o.id, updated: true }
+      }
+      const [{ week }] = await t.select({ week: sql<number>`coalesce(max(${s.opportunities.week}), 0)` }).from(s.opportunities)
+      const id = E.uid('opp')
+      const zero = Object.fromEntries(CRITERIA.map((c) => [c.key, 0])) as Record<CriterionKey, number>
+      const notYet = 'Not yet researched'
+      await t.insert(s.opportunities).values({
+        id, sortOrder: 1000, name: i.name, concept: i.concept, problem: i.problem, icp: i.icp, signal: i.signal ?? notYet, scores: { ...zero, ...i.scores },
+        demand: i.claims, competitors: [], wtp: [], pricing: notYet, market: { text: notYet, basis: 'assumption' }, acquisition: [], devEffort: notYet, opCost: notYet,
+        maintenance: notYet, reuse: [], ecosystem: [], risks: [], experiment: { name: 'Not designed yet', budget: 0, days: 0, steps: [], success: [], failure: [] },
+        status: 'new', depth: 'scan', week, bizId: null,
+      })
+      return { opportunity_id: id, created: true }
+    },
+  }),
+  set_idea_of_the_week: def({
+    schema: z.object({ run_id: runId, opportunity_id: z.string() }).strict(),
+    async handle({ t, client }, i) {
+      const [o] = await t.select().from(s.opportunities).where(eq(s.opportunities.id, i.opportunity_id))
+      if (!o) refuse(`No opportunity with id "${i.opportunity_id}".`)
+      if (o.status === 'rejected') refuse(`${o.name} was rejected by the founder.`)
+      await t.update(s.opportunities).set({ ideaOfWeek: false })
+      await t.update(s.opportunities).set({ ideaOfWeek: true }).where(eq(s.opportunities.id, o.id))
+      await E.notify(t, 'Idea of the Week published', `${client.name} recommended ${o.name}. Nothing is approved until you decide.`, 'idea-of-the-week')
+      return { opportunity_id: o.id, idea_of_the_week: true }
+    },
+  }),
+
+  // Approvals (request and read only: there is no approve tool)
+  list_approvals: def({
+    schema: z.object({ run_id: runId, status: z.enum(['pending', 'approved', 'rejected', 'deferred', 'info-requested', 'modified']).optional() }).strict(),
+    async handle({ t }, i) {
+      const rows = await t.select().from(s.approvals).where(i.status ? eq(s.approvals.status, i.status) : undefined).orderBy(desc(s.approvals.createdAt))
+      return { approvals: rows.map((a) => ({ id: a.id, title: a.title, type: a.type, business_id: a.biz, cost: a.cost, priority: a.priority, status: a.status, note: a.note, simulated: a.simulated, filed_by: a.source })) }
+    },
+  }),
+  request_approval: def({
+    schema: z.object({
+      run_id: runId, title: z.string().min(4).max(160), type: z.string().min(2).max(40), business_id: bizId,
+      rationale: z.string().min(1).max(1200), cost: z.number().min(0).describe('Dollars this would spend. 0 if none'), benefit: z.string().min(1).max(600),
+      risks: z.array(z.string()).default([]), alternatives: z.array(z.string()).default([]), no_action: z.string().min(1).max(400).describe('What happens if the founder does nothing'),
+      evidence: z.array(z.string()).default([]), priority: z.enum(['high', 'medium', 'low']).default('medium'),
+    }).strict(),
+    async handle(ctx, i) {
+      await bizOr(ctx.t, i.business_id).catch(() => { if (i.business_id !== 'portfolio') refuse(`No business with id "${i.business_id}". Use "portfolio" for portfolio-wide requests.`) })
+      return approvalRequest(ctx, { title: i.title, type: i.type, biz: i.business_id, rationale: i.rationale, evidence: i.evidence, cost: i.cost, benefit: i.benefit, risks: i.risks, alternatives: i.alternatives, noAction: i.no_action, priority: i.priority })
+    },
+  }),
+  get_approval_decision: def({
+    schema: z.object({ run_id: runId, approval_id: z.string() }).strict(),
+    async handle({ t }, i) {
+      const [a] = await t.select().from(s.approvals).where(eq(s.approvals.id, i.approval_id))
+      if (!a) refuse(`No approval with id "${i.approval_id}".`)
+      return { approval_id: a.id, title: a.title, status: a.status, note: a.note, cost: a.cost, decided: a.status !== 'pending' }
+    },
+  }),
+
+  // Finance
+  get_finance_summary: def({
+    schema: z.object({ run_id: runId }).strict(),
+    async handle({ t }) {
+      const [biz, shared, entries] = await Promise.all([
+        t.select().from(s.businesses).where(eq(s.businesses.review, 'accepted')).orderBy(asc(s.businesses.sortOrder)),
+        t.select().from(s.sharedCosts).where(eq(s.sharedCosts.review, 'accepted')),
+        t.select().from(s.costEntries).orderBy(desc(s.costEntries.seq)).limit(50),
+      ])
+      return {
+        read_me: 'Each cost carries its basis (actual or estimate). Missing costs are not recorded, never zero. Revenue is unverified until a billing source is connected. Internal savings are never revenue.',
+        businesses: biz.map((b) => {
+          const total = costTotal(b)
+          return { id: b.id, name: b.name, ...revenueOf(b), costs: b.costs ? { ...b.costs, total, basis: b.costsBasis ?? 'estimate' } : { value: null, basis: 'not recorded' }, budget: b.budget, utilization_pct: b.budget && total !== null ? Math.round((total / b.budget) * 100) : null }
+        }),
+        shared_costs: { items: shared.map((c) => ({ name: c.name, category: c.category, amount: c.amount, basis: c.basis })), total: shared.length ? shared.reduce((n, c) => n + c.amount, 0) : null },
+        recorded_cost_entries: entries.map((e) => ({ business_id: e.biz, category: e.category, amount: e.amount, basis: e.basis, note: e.note, source: e.source, at: e.at })),
+        unverified: ['Revenue for every owned business', 'Paying customers', 'Paid conversions from experiments'],
+      }
+    },
+  }),
+  record_cost: def({
+    schema: z.object({
+      run_id: runId, business_id: z.string().describe('Business id, or "shared" for a cost shared across businesses'), category: z.enum(['infra', 'ai', 'marketing', 'tools']), amount: z.number().min(0).max(100000).describe('Dollars per month'),
+      basis: z.enum(['actual', 'estimate']).describe('Required. Every cost is labeled actual or estimate'), note: z.string().max(300).optional(),
+      name: z.string().min(2).max(80).optional().describe('For shared costs: what it is, for example "Hosting"'),
+    }).strict(),
+    async handle(ctx, i) {
+      const { t, client, run } = ctx
+      const setup = inSetup(ctx)
+      if (i.business_id === 'shared') {
+        const id = E.uid('sc')
+        await t.insert(s.sharedCosts).values({ id, sortOrder: await Setup.nextSort(t, s.sharedCosts), name: i.name ?? i.note ?? `Shared ${i.category}`, category: i.category, amount: i.amount, basis: i.basis, source: client.id, sourceRunId: run!.id, review: setup ? 'pending' : 'accepted' })
+        if (setup) await Setup.logAiCreate(t, client, `a shared ${i.category} cost of $${i.amount}/month (${i.basis})`)
+        return { recorded: true, shared_cost_id: id, amount: i.amount, basis: i.basis, ...(setup && { review: 'pending', note: 'Waits for the founder to accept it.' }) }
+      }
+      const b = await bizOr(t, i.business_id, { pending: setup })
+      if (setup && b.review !== 'pending') refuse(`${b.name} is already accepted. The setup run records costs only on records waiting for review. Use the weekly cost routine for accepted businesses.`)
+      const costs = { infra: 0, ai: 0, marketing: 0, tools: 0, ...(b.costs ?? {}), [i.category]: i.amount }
+      const costsBasis = !b.costs ? i.basis : b.costsBasis === 'actual' && i.basis === 'actual' ? 'actual' : 'estimate'
+      await t.update(s.businesses).set({ costs, costsBasis }).where(eq(s.businesses.id, b.id))
+      await t.insert(s.costEntries).values({ biz: b.id, category: i.category, amount: i.amount, basis: i.basis, note: i.note ?? null, source: client.id })
+      return { recorded: true, business_id: b.id, category: i.category, amount: i.amount, basis: i.basis, monthly_costs: costs, costs_basis: costsBasis, ...(b.review === 'pending' && { review: 'pending' }) }
+    },
+  }),
+  propose_budget_change: def({
+    schema: z.object({ run_id: runId, business_id: bizId, new_budget: z.number().min(0).max(100000), reason: z.string().min(1).max(800) }).strict(),
+    async handle(ctx, i) {
+      const b = await bizOr(ctx.t, i.business_id)
+      if (b.budget === i.new_budget) refuse(`${b.name}'s budget is already $${b.budget}.`)
+      const current = b.budget ?? 0
+      return approvalRequest(ctx, {
+        id: E.uid(`ap-budget-${b.id}`), title: `${b.budget === null ? 'Set' : i.new_budget > current ? 'Raise' : 'Lower'} the ${b.name} monthly budget to $${i.new_budget}`, type: 'Budget', biz: b.id,
+        rationale: i.reason, cost: Math.max(0, i.new_budget - current), benefit: 'Keeps the business inside an approved limit', noAction: b.budget === null ? 'The business stays without a budget.' : `The budget stays at $${b.budget}.`,
+      })
+    },
+  }),
+
+  // Growth experiments
+  list_experiments: def({
+    schema: z.object({ run_id: runId, business_id: bizId.optional() }).strict(),
+    async handle({ t }, i) {
+      const rows = await t.select().from(s.experiments).where(i.business_id ? eq(s.experiments.biz, i.business_id) : undefined)
+      return {
+        experiments: rows.map((e) => ({
+          id: e.id, business_id: e.biz, name: e.name, channel: e.channel, hypothesis: e.hypothesis, success_criteria: e.success, status: e.status,
+          budget: e.budget, spent: e.spent, leads: e.leads, signups: e.signups, simulated: e.simulated,
+          paid: e.paid === null ? { value: null, basis: 'unverified', note: NO_PAID } : { value: e.paid, basis: 'actual' },
+          recommendation: e.recommendation, result: e.result,
+        })),
+      }
+    },
+  }),
+  propose_experiment: def({
+    schema: z.object({
+      run_id: runId, business_id: bizId, name: z.string().min(3).max(120), channel: z.string().min(2).max(60), hypothesis: z.string().min(5).max(600),
+      budget: z.number().min(0).max(10000), success: z.string().min(3).max(300).describe('Success criteria, set before the experiment starts'),
+    }).strict(),
+    async handle(ctx, i) {
+      const b = await bizOr(ctx.t, i.business_id)
+      const r = await E.addExperiment(ctx.t, { biz: b.id, name: i.name, channel: i.channel, hypothesis: i.hypothesis, budget: i.budget, spent: 0, success: i.success, status: 'Proposed', leads: 0, signups: 0, paid: null, agentId: ctx.routine?.agentId ?? 'growth' }, ctx.client.name, false)
+      const id = r.data!
+      if (i.budget <= 0) return { experiment_id: id, status: 'Proposed' }
+      const ap = await approvalRequest(ctx, { id: `ap-exp-${id}`, title: `Run “${i.name}” for ${b.name} ($${i.budget})`, type: 'Experiment', biz: b.id, rationale: i.hypothesis, cost: i.budget, benefit: `Success means: ${i.success}`, noAction: 'The experiment stays proposed and nothing is spent.' })
+      return { experiment_id: id, status: 'Proposed', approval_id: ap.approval_id, approval_status: ap.status, note: ap.note }
+    },
+  }),
+  record_experiment_result: def({
+    schema: z.object({
+      run_id: runId, experiment_id: z.string(), leads: z.number().int().min(0).optional(), signups: z.number().int().min(0).optional(),
+      spent: z.number().min(0).optional(), result: z.string().max(800).optional(),
+    }).strict(),
+    forbidden: { paid: NO_PAID, customers: NO_REVENUE, revenue: NO_REVENUE, mrr: NO_REVENUE },
+    async handle({ t }, i) {
+      const [e] = await t.select().from(s.experiments).where(eq(s.experiments.id, i.experiment_id))
+      if (!e) refuse(`No experiment with id "${i.experiment_id}".`)
+      if (e.status !== 'Running' && e.status !== 'Measuring') refuse(`${e.name} is ${e.status}. Results are recorded only for running or measuring experiments.`)
+      if (i.spent !== undefined && i.spent > e.budget) refuse(`Spend of $${i.spent} is above the approved budget of $${e.budget}. Use request_approval.`)
+      const patch = { ...(i.leads !== undefined && { leads: i.leads }), ...(i.signups !== undefined && { signups: i.signups }), ...(i.spent !== undefined && { spent: i.spent }), ...(i.result !== undefined && { result: i.result }) }
+      if (!Object.keys(patch).length) refuse('Nothing to record. Pass leads, signups, spent or result.')
+      await t.update(s.experiments).set(patch).where(eq(s.experiments.id, e.id))
+      return { experiment_id: e.id, recorded: Object.keys(patch), note: 'Stored as inputs. Not revenue.' }
+    },
+  }),
+
+  // Routines and runs
+  list_routines: def({
+    schema: z.object({ run_id: runId }).strict(),
+    async handle({ t }) {
+      const rows = await t.select().from(s.routines).orderBy(asc(s.routines.sortOrder))
+      return { routines: rows.map((r) => ({ id: r.id, name: r.name, schedule: r.schedule, client: r.clientId, agent: r.agentId, autonomy: `L${r.autonomy}`, enabled: r.enabled, tools: r.spec?.tools ?? [] })) }
+    },
+  }),
+  start_run: def({
+    schema: z.object({ routine_id: z.string().describe('The routine this scheduled task runs, for example "r-brief"') }).strict(),
+    // Handled by callTool: start_run answers "stop" instead of refusing.
+    async handle() { return null },
+  }),
+  log_run_step: def({
+    schema: z.object({ run_id: runId, text: z.string().min(1).max(600), kind: z.enum(['info', 'done', 'blocked']).default('info') }).strict(),
+    async handle({ t, run }, i) {
+      await t.insert(s.routineRunSteps).values({ runId: run!.id, text: i.text, kind: i.kind })
+      return { logged: true }
+    },
+  }),
+  finish_run: def({
+    schema: z.object({ run_id: runId, summary: z.string().min(1).max(2000) }).strict(),
+    async handle({ t, run, routine, client }, i) {
+      await t.update(s.routineRuns).set({ status: 'finished', summary: i.summary, finishedAt: new Date() }).where(eq(s.routineRuns.id, run!.id))
+      await E.logActivity(t, { agentId: routine?.agentId ?? 'coo', biz: 'portfolio', text: `${client.name} finished “${routine?.name ?? run!.routineId}”: ${i.summary.split('\n')[0].slice(0, 160)}`, kind: 'done' })
+      return { run_id: run!.id, status: 'finished' }
+    },
+  }),
+  propose_routine_change: def({
+    schema: z.object({ run_id: runId, routine_id: z.string(), schedule: z.string().max(120).optional(), instructions: z.string().max(2000).optional(), reason: z.string().min(1).max(800) }).strict(),
+    async handle(ctx, i) {
+      const [r] = await ctx.t.select().from(s.routines).where(eq(s.routines.id, i.routine_id))
+      if (!r) refuse(`No routine with id "${i.routine_id}".`)
+      if (!i.schedule && !i.instructions) refuse('Pass a new schedule, new instructions, or both.')
+      const what = [i.schedule && `schedule “${i.schedule}”`, i.instructions && 'new instructions'].filter(Boolean).join(' and ')
+      return approvalRequest(ctx, { title: `Change routine “${r.name}”: ${what}`, type: 'Routine change', biz: 'portfolio', rationale: i.reason, evidence: i.instructions ? [i.instructions] : [], cost: 0, benefit: 'Routine better matches how the work is going', noAction: 'The routine keeps its current schedule and instructions.', priority: 'low' })
+    },
+  }),
+
+  // Playbooks
+  list_playbooks: def({
+    schema: z.object({ run_id: runId }).strict(),
+    async handle({ t }) {
+      const rows = await t.select().from(s.playbooks).orderBy(asc(s.playbooks.sortOrder))
+      return { playbooks: rows.map((p) => ({ id: p.id, name: p.name, category: p.category, version: p.version, description: p.description, autonomy: `L${p.autonomy}`, steps: p.steps.length })) }
+    },
+  }),
+  get_playbook: def({
+    schema: z.object({ run_id: runId, playbook_id: z.string() }).strict(),
+    async handle({ t }, i) {
+      const [p] = await t.select().from(s.playbooks).where(eq(s.playbooks.id, i.playbook_id))
+      if (!p) refuse(`No playbook with id "${i.playbook_id}".`)
+      return { ...p, steps: p.steps.map((st) => ({ id: st.id, name: st.name, group: st.group, agent: st.agentId, depends_on: st.deps, approval_checkpoint: st.approval ?? null })) }
+    },
+  }),
+  record_lesson: def({
+    schema: z.object({ run_id: runId, playbook_id: z.string(), lesson: z.string().min(5).max(600), proposed_change: z.string().min(3).max(600) }).strict(),
+    async handle({ t }, i) {
+      const [p] = await t.select().from(s.playbooks).where(eq(s.playbooks.id, i.playbook_id))
+      if (!p) refuse(`No playbook with id "${i.playbook_id}".`)
+      await t.update(s.playbooks).set({ lessons: [...p.lessons, { text: i.lesson, proposed: i.proposed_change }] }).where(eq(s.playbooks.id, p.id))
+      return { playbook_id: p.id, lessons: p.lessons.length + 1, note: 'The proposed change is not applied until the founder publishes a new version.' }
+    },
+  }),
+
+  // Knowledge
+  search_knowledge: def({
+    schema: z.object({ run_id: runId, query: z.string().max(200).default(''), type: z.string().optional(), limit: z.number().int().min(1).max(25).default(10) }).strict(),
+    async handle({ t }, i) {
+      const q = `%${i.query.replace(/[%_]/g, '')}%`
+      const match = i.query ? or(ilike(s.knowledge.title, q), ilike(s.knowledge.summary, q), ilike(s.knowledge.body, q), sql`${s.knowledge.tags}::text ilike ${q}`) : undefined
+      const rows = await t.select().from(s.knowledge).where(and(match, i.type ? eq(s.knowledge.type, i.type) : undefined)).orderBy(desc(s.knowledge.createdAt)).limit(i.limit)
+      return { results: rows.map((k) => ({ id: k.id, title: k.title, type: k.type, business: k.biz, date: k.date, summary: k.summary, body: k.body, tags: k.tags, source: k.source })) }
+    },
+  }),
+  save_knowledge: def({
+    schema: z.object({ run_id: runId, title: z.string().min(3).max(160), type: z.string().min(2).max(60), summary: z.string().min(1).max(600), body: z.string().max(20000).optional(), business: z.string().max(60).optional(), tags: z.array(z.string().max(40)).max(10).optional() }).strict(),
+    async handle(ctx, i) {
+      const { t, client, run } = ctx
+      const setup = inSetup(ctx)
+      const id = E.uid('k')
+      const date = new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' })
+      await t.insert(s.knowledge).values({ id, title: i.title, type: i.type, biz: i.business ?? 'Portfolio', date, summary: i.summary, body: i.body ?? i.summary, tags: i.tags ?? [client.id], usedBy: 0, source: client.id, sourceRunId: run!.id, review: setup ? 'pending' : 'accepted' })
+      if (setup) await Setup.logAiCreate(t, client, `“${i.title}”`)
+      return { knowledge_id: id, ...(setup && { review: 'pending', note: 'Waits for the founder to accept it.' }) }
+    },
+  }),
+
+  // Activity
+  get_activity: def({
+    schema: z.object({ run_id: runId, limit: z.number().int().min(1).max(50).default(20) }).strict(),
+    async handle({ t }, i) {
+      const rows = await t.select().from(s.activity).orderBy(desc(s.activity.seq)).limit(i.limit)
+      return { activity: rows.map((a) => ({ time: a.time, agent: a.agentId, business: a.biz, text: a.text, kind: a.kind, simulated: a.simulated })) }
+    },
+  }),
+  log_activity: def({
+    schema: z.object({ run_id: runId, business_id: z.string().default('portfolio'), text: z.string().min(1).max(400), kind: z.enum(['done', 'active', 'blocked', 'info']).default('info') }).strict(),
+    async handle({ t, routine }, i) {
+      await E.logActivity(t, { agentId: routine?.agentId ?? 'coo', biz: i.business_id, text: i.text, kind: i.kind })
+      return { logged: true }
+    },
+  }),
+
+  // Integrations
+  list_integrations: def({
+    schema: z.object({ run_id: runId }).strict(),
+    async handle({ t }) {
+      const rows = await t.select().from(s.integrations).orderBy(asc(s.integrations.sortOrder))
+      return {
+        read_me: 'Every integration here is simulated. No live connection exists and no credentials are stored in the factory.',
+        integrations: rows.map((g) => ({ id: g.id, name: g.name, category: g.category, status: g.status, simulated: true, capabilities: g.capabilities, businesses: g.businesses })),
+      }
+    },
+  }),
+}
+
+// ---------------------------------------------------------------------------------------------
+// Enforcement, start_run and auditing
+// ---------------------------------------------------------------------------------------------
+
+const asText = (v: unknown): CallToolResult => ({ content: [{ type: 'text', text: JSON.stringify(v, null, 2) }] })
+
+async function settings(t: Tx) {
+  const [row] = await t.select().from(s.settings).where(eq(s.settings.id, 1))
+  return row
+}
+
+/** Checks 1–4 from the header. Returns the context the tool runs with. */
+async function guard(t: Tx, client: ClientRow, tool: ToolRow, args: Record<string, unknown>): Promise<Ctx> {
+  const st = await settings(t)
+  if (st?.emergencyStop) refuse('Emergency stop is on. The factory accepts no tool calls until the founder turns it off.')
+  if (!client.connected) refuse(`${client.name} is disconnected in AI Control.`)
+  const id = args.run_id
+  if (typeof id !== 'string' || !id) refuse('run_id is required. Call start_run first and pass the run_id it returns.')
+  const [run] = await t.select().from(s.routineRuns).where(eq(s.routineRuns.id, id as string))
+  if (!run) refuse(`No run with id "${id}".`)
+  if (run.clientId !== client.id) refuse(`Run ${run.id} belongs to ${run.clientId}, not ${client.id}.`)
+  if (run.status !== 'running') refuse(`Run ${run.id} is ${run.status}. Start a new run.`)
+  const [routine] = await t.select().from(s.routines).where(eq(s.routines.id, run.routineId))
+  if (!routine?.enabled || routine.state !== 'adopted') refuse(`Routine ${run.routineId} is paused.`)
+  if (!run.allowedTools.includes(tool.name)) refuse(`${tool.name} is not on the tool list for “${routine.name}”. Allowed: ${run.allowedTools.join(', ')}.`)
+  // In the setup run record_cost only touches records that wait for review, so it needs no more than the setup level.
+  const min = run.routineId === SETUP && tool.name === 'record_cost' ? Math.min(tool.min, run.autonomy) : tool.min
+  if (min > run.autonomy) refuse(`${tool.name} needs autonomy L${tool.min}. “${routine.name}” runs at L${run.autonomy}.`)
+  if (tool.mode === 'write' && !client.write && !BOOKKEEPING.has(tool.name)) refuse(`${client.name} has read-only access. Writes are turned off in AI Control.`)
+  return { t, client, run, routine, tool, company: st?.companyName ?? 'the company', demo: st?.mode === 'demo' }
+}
+
+type StartAnswer = { status: 'go'; run_id: string; [k: string]: unknown } | { status: 'stop'; reason: string }
+
+async function startRun(t: Tx, client: ClientRow, routineId: string): Promise<StartAnswer> {
+  const stop = (reason: string): StartAnswer => ({ status: 'stop', reason })
+  const [routine] = await t.select().from(s.routines).where(eq(s.routines.id, routineId))
+  if (!routine) refuse(`No routine with id "${routineId}".`)
+  const st = await settings(t)
+  if (st?.emergencyStop) return stop('Emergency stop is on. Do nothing else.')
+  if (!client.connected) return stop(`${client.name} is disconnected in AI Control.`)
+  if (routine.state !== 'adopted') return stop(`“${routine.name}” is a template the founder has not adopted.`)
+  if (!routine.enabled) return stop(`“${routine.name}” is paused.`)
+  // Company setup runs in whichever client the founder connected first. Every other routine runs only in its assigned client.
+  if (routine.id !== SETUP && !routine.clientId) return stop(`“${routine.name}” is not assigned to any AI client yet. The founder assigns it in AI Control.`)
+  if (routine.id !== SETUP && routine.clientId !== client.id) return stop(`“${routine.name}” is assigned to ${routine.clientId}, not ${client.id}.`)
+  const [agent] = await t.select().from(s.agents).where(eq(s.agents.id, routine.agentId))
+  const tools = Array.from(new Set([...(routine.spec?.tools ?? []), 'start_run', 'finish_run']))
+  const id = E.uid('run')
+  await t.insert(s.routineRuns).values({ id, routineId: routine.id, clientId: client.id, autonomy: routine.autonomy, allowedTools: tools, status: 'running' })
+  await E.logActivity(t, { agentId: routine.agentId, biz: 'portfolio', text: `${client.name} started “${routine.name}”`, kind: 'active' })
+  return {
+    status: 'go', run_id: id, routine: { id: routine.id, name: routine.name, schedule: routine.schedule }, agent_role: agent?.role ?? routine.agentId,
+    autonomy: `L${routine.autonomy}`, allowed_tools: tools,
+    instructions: buildRoutinePrompt(routine, agent?.role ?? 'agent', routine.spec, st?.companyName),
+    rules: [
+      'Pass run_id to every other tool.',
+      'Tools outside allowed_tools are refused and the refusal is audited.',
+      'Revenue, customers and paid conversions are never writable. Unverified stays unverified.',
+      ...(routine.id === SETUP ? ['Everything you create waits for the founder’s review. Create only what the founder told you; never invent a value.'] : []),
+      'Anything that spends money or publishes needs request_approval. Only the founder approves.',
+    ],
+  }
+}
+
+async function callTool(clientId: string, name: string, rawArgs: Record<string, unknown>): Promise<CallToolResult> {
+  const args = rawArgs ?? {}
+  try {
+    return await E.tx(async (t) => {
+      const [client] = await t.select().from(s.aiClients).where(eq(s.aiClients.id, clientId as ClientRow['id']))
+      if (!client) refuse(`Unknown AI client "${clientId}".`)
+      const [tool] = await t.select().from(s.factoryTools).where(eq(s.factoryTools.name, name))
+      const d = TOOLS[name]
+      if (!tool || !d) refuse(`There is no tool named ${name}.`)
+
+      if (name === 'start_run') {
+        const parsed = d.schema.safeParse(args)
+        if (!parsed.success) refuse(z.prettifyError(parsed.error))
+        const answer = await startRun(t, client, (parsed.data as { routine_id: string }).routine_id)
+        const runId = answer.status === 'go' ? answer.run_id : null
+        await E.audit(t, { actor: client.id, kind: 'tool_call', tool: name, runId, routineId: String(args.routine_id), args, outcome: answer.status === 'go' ? 'allowed' : 'refused', reason: answer.status === 'stop' ? answer.reason : null, text: `${client.name} called start_run for ${args.routine_id}${answer.status === 'stop' ? `: stop (${answer.reason})` : ''}` })
+        if (runId) await t.insert(s.routineRunSteps).values({ runId, text: 'start_run: allowed', kind: 'tool' })
+        await E.bump(t)
+        return asText(answer)
+      }
+
+      const ctx = await guard(t, client, tool, args)
+      for (const [k, why] of Object.entries(d.forbidden ?? {})) if (k in args) refuse(`${k} is not writable. ${why}`)
+      const parsed = d.schema.safeParse(args)
+      if (!parsed.success) refuse(z.prettifyError(parsed.error))
+      const out = await d.handle(ctx, parsed.data as Record<string, unknown>)
+      await E.audit(t, { actor: client.id, kind: 'tool_call', tool: name, runId: ctx.run?.id, routineId: ctx.routine?.id, args, outcome: 'allowed', text: `${client.name} called ${name}` })
+      await t.insert(s.routineRunSteps).values({ runId: ctx.run!.id, text: `${name}: allowed`, kind: 'tool' })
+      await E.bump(t)
+      return asText(out)
+    })
+  } catch (e) {
+    const refused = e instanceof Refusal
+    const reason = refused ? e.message : 'The factory hit an internal error. Nothing was changed.'
+    if (!refused) console.error('[mcp]', name, e)
+    // The failed transaction rolled back; the refusal is recorded on its own.
+    await E.tx(async (t) => {
+      const runId = typeof args.run_id === 'string' ? args.run_id : null
+      const [run] = runId ? await t.select().from(s.routineRuns).where(eq(s.routineRuns.id, runId)) : []
+      await E.audit(t, { actor: clientId, kind: 'tool_call', tool: name, runId: run?.id ?? runId, routineId: run?.routineId ?? (typeof args.routine_id === 'string' ? args.routine_id : null), args, outcome: 'refused', reason, text: `${clientId} called ${name}: refused` })
+      if (run && run.clientId === clientId) await t.insert(s.routineRunSteps).values({ runId: run.id, text: `${name}: refused. ${reason}`, kind: 'refused' })
+      await E.bump(t)
+    }).catch((err) => console.error('[mcp] could not audit refusal', err))
+    return { isError: true, content: [{ type: 'text', text: `Refused: ${reason}` }] }
+  }
+}
+
+async function listTools() {
+  const rows = await E.tx((t) => t.select().from(s.factoryTools).orderBy(asc(s.factoryTools.sortOrder)))
+  return rows.filter((r) => TOOLS[r.name]).map((r) => {
+    const inputSchema = z.toJSONSchema(TOOLS[r.name].schema, { io: 'input' }) as Record<string, unknown>
+    delete inputSchema.$schema
+    return {
+      name: r.name,
+      description: `${r.does}.${r.rule ? ` Rule: ${r.rule}.` : ''} Mode: ${r.mode}. Needs autonomy L${r.min} or higher.${r.name === 'start_run' ? '' : ' Requires run_id from start_run.'}`,
+      inputSchema: inputSchema as { type: 'object'; [k: string]: unknown },
+      annotations: { readOnlyHint: r.mode === 'read', destructiveHint: false, openWorldHint: false },
+    }
+  })
+}
+
+const INSTRUCTIONS = [
+  'Startup Factory. During onboarding, call start_run with routine_id "r-setup". Otherwise call start_run with your routine_id first. If it answers stop, do nothing else.',
+  'Pass the returned run_id to every other tool. Use only the tools start_run lists.',
+  'Figures carry a basis (actual, estimate, sample, unverified, not recorded). Never turn an unverified or missing figure into a number.',
+  'There is no approve tool. Ask with request_approval; only the founder decides.',
+].join(' ')
+
+/** One stateless MCP exchange. The route handler has already resolved the bearer token to a client. */
+export async function handleMcpRequest(req: Request, clientId: string): Promise<Response> {
+  const server = new Server({ name: 'startup-factory', version: '1.0.0' }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS })
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: await listTools() }))
+  server.setRequestHandler(CallToolRequestSchema, async (r) => callTool(clientId, r.params.name, (r.params.arguments ?? {}) as Record<string, unknown>))
+  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
+  await server.connect(transport)
+  try {
+    return await transport.handleRequest(req)
+  } finally {
+    void server.close()
+  }
+}
+
+/** Resolves a bearer token to its AI client (null when unknown or revoked) and records the call. */
+export async function clientForToken(token: string) {
+  const c = await E.tx((t) => Setup.clientForToken(t, token))
+  return c?.id ?? null
+}
