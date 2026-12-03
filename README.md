@@ -123,7 +123,21 @@ The app shows the exact, current instructions per client, with sources, in onboa
 
 ## Deploy
 
-Planned target: Vercel with a Neon Postgres database. Run migrations as a deliberate step (`DATABASE_URL=<neon url> npm run db:migrate`), not at build time. Set the Clerk keys for the deployment, and use a Clerk production instance for a custom domain. Full deployment notes will be added here.
+The app runs on Vercel with a Neon Postgres database. `vercel.json` sets the framework, and nothing else is special.
+
+1. **Project.** Create a Vercel project and link it: `vercel link`. You can connect the GitHub repository for automatic deploys or deploy from the CLI with `vercel deploy --prod`.
+2. **Database.** Add Neon from the Vercel Marketplace (Storage → Neon, or `vercel integration add neon`). This sets `DATABASE_URL` (pooled) and `DATABASE_URL_UNPOOLED`. On Vercel the app keeps a small pool and turns prepared statements off, so the pooled URL works.
+3. **Migrations.** Run them yourself, against the direct connection, whenever a release adds one. They never run during the build:
+   ```bash
+   vercel env pull .env.production.local --environment production
+   DATABASE_URL="<DATABASE_URL_UNPOOLED from that file>" npm run db:migrate
+   rm .env.production.local
+   ```
+   A new database starts empty and opens on onboarding. Never run `db:reset` or `db:seed:demo` against it.
+4. **Sign-in.** Add `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` and `CLERK_SECRET_KEY` to the project (`vercel env add`). Preview deployments can use a Clerk development instance. For a custom domain, create a Clerk **production** instance, add the DNS records it lists under **Domains** (a `clerk.` CNAME for the sign-in API, plus `accounts.` and the email records), and use its `pk_live_`/`sk_live_` keys in Production. Turn on **Restricted** sign-up mode in that instance too. Without the keys every page answers `503`. `FACTORY_AUTH=off` is ignored on Vercel.
+5. **Domain.** `vercel domains add <your domain> <project>` prints the record to create. With Cloudflare, set the CNAME to **DNS only** so Vercel can issue the certificate.
+
+The MCP endpoint is then `https://<your domain>/api/mcp`, and the connect instructions use that address automatically. MCP requests are capped at 60 seconds. Open tabs drive `/api/tick`, so no cron job or background worker is needed.
 
 ## What is real and what is simulated
 
