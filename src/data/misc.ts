@@ -19,6 +19,12 @@ export interface Approval {
   note?: string
 }
 
+export function requestedMonthlyBudget(approval: Pick<Approval, 'id' | 'title'>): number | null {
+  if (!approval.id.startsWith('ap-budget-')) return null
+  const match = approval.title.match(/ monthly budget to \$(\d+(?:\.\d+)?)$/)
+  return match ? Number(match[1]) : null
+}
+
 export const APPROVALS: Approval[] = [
   { id: 'ap-lw-validation', title: 'Approve a $50 validation budget for Leakwatch', type: 'Approving a new business', agentId: 'research', biz: 'leakwatch', rationale: 'Leakwatch ranked first in this week’s research with a score of 80. The experiment tests willingness to pay before any product is built.', evidence: ['Internal: manual billing reconciliation is already a step in the integration audit playbook', 'Community complaint pattern about access after cancellation (placeholder citation)', 'Weighted score 80 of 100, highest of ten'], cost: 50, benefit: 'A go or no-go in 7 days based on pre-set criteria.', risks: ['$50 and about one founder hour spent on an idea that may fail', 'Public post under the company name'], alternatives: ['Research for another week at $0', 'Validate AgentLedger instead (score 69)'], noAction: 'The idea stays in Discovered. The research engine will not re-recommend it without new evidence.', priority: 'high', status: 'pending', age: '3 days', rollback: 'Budget is capped. Unspent funds return to the validation pool.', simulated: true },
   { id: 'ap-mergeboat-outreach', title: 'Send 40 outreach emails for Mergeboat', type: 'Publishing external content', agentId: 'sales', biz: 'mergeboat', rationale: 'No acquisition channel is proven for Mergeboat. Direct outreach to engineering leads with visible CI cost pain is the fastest test.', evidence: ['40 leads matched the ideal customer profile', 'Drafts reviewed by the Marketing Manager agent'], cost: 0, benefit: 'Target: 6 replies and 2 demos within 10 days.', risks: ['Outreach under your name', 'Low reply rate teaches little if the list is weak'], alternatives: ['Send 10 as a pilot', 'Wait for the content experiment to finish'], noAction: 'Mergeboat continues with one content experiment and no direct channel.', priority: 'high', status: 'pending', age: '1 day' },
@@ -40,6 +46,7 @@ export const POLICIES: Policy[] = [
 ]
 
 export type ExpStatus = 'Proposed' | 'Approved' | 'Running' | 'Measuring' | 'Completed'
+export const EXPERIMENT_STAGES: readonly ExpStatus[] = ['Proposed', 'Approved', 'Running', 'Measuring', 'Completed']
 export interface Experiment {
   id: string; biz: string; name: string; channel: string; hypothesis: string; budget: number; spent: number
   success: string; status: ExpStatus; leads: number; signups: number; paid: number | null
