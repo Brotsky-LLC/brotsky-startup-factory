@@ -1,5 +1,8 @@
 import { postOnly, serveWithToken } from '@/server/mcp-http'
 
+// Stateless MCP requests are short. Cap them well below the platform default.
+export const maxDuration = 60
+
 export const dynamic = 'force-dynamic'
 
 /**

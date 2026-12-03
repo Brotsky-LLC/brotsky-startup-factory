@@ -9,6 +9,8 @@ const CANDIDATES = (process.env.NGROK_API_URL ? [process.env.NGROK_API_URL] : ['
 let cache: { at: number; url: string | null } | null = null
 
 export async function tunnelUrl(): Promise<string | null> {
+  // A hosted deployment has its own public address and no ngrok agent next to it.
+  if (process.env.VERCEL) return null
   if (cache && Date.now() - cache.at < 10_000) return cache.url
   let url: string | null = null
   for (const base of CANDIDATES) {

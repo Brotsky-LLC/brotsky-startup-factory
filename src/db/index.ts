@@ -5,10 +5,13 @@ import * as schema from './schema'
 function connect() {
   const url = process.env.DATABASE_URL
   if (!url) throw new Error('DATABASE_URL is not set. Copy .env.example to .env and start Postgres (docker compose up -d db).')
-  // Reuse one pool across hot reloads in development.
+  // One pool per process, reused across hot reloads in development and across requests on Vercel
+  // (Fluid compute keeps instances warm). On Vercel the pool stays small, idle connections close
+  // quickly, and prepared statements are off so Neon's pooled (PgBouncer) connection string works.
+  const serverless = Boolean(process.env.VERCEL)
   const g = globalThis as unknown as { __bsfSql?: ReturnType<typeof postgres> }
-  const sql = g.__bsfSql ?? postgres(url, { max: 10, onnotice: () => {} })
-  if (process.env.NODE_ENV !== 'production') g.__bsfSql = sql
+  const sql = g.__bsfSql ?? postgres(url, serverless ? { max: 3, idle_timeout: 20, prepare: false, onnotice: () => {} } : { max: 10, onnotice: () => {} })
+  g.__bsfSql = sql
   return drizzle(sql, { schema, casing: 'snake_case' })
 }
 
