@@ -12,7 +12,8 @@ const protect = clerkMiddleware(async (auth, req) => {
   const a = await auth()
   if (a.userId) return
   if (req.nextUrl.pathname.startsWith('/api/')) return NextResponse.json({ error: 'Sign in required' }, { status: 401 })
-  return a.redirectToSignIn({ returnBackUrl: req.url })
+  // No returnBackUrl: Clerk builds it from the forwarded host, so it is right behind a tunnel or proxy.
+  return a.redirectToSignIn()
 }, { signInUrl: '/sign-in' })
 
 const UNCONFIGURED = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Startup Factory</title>
