@@ -13,7 +13,7 @@ import { Select } from '@/components/kit/select'
 import { Table, TBody, TD, TH, THead, TR } from '@/components/kit/table'
 import { Tooltip } from '@/components/kit/tooltip'
 import { type Business } from '@/data/core'
-import { type Experiment, type ExpStatus } from '@/data/misc'
+import { EXPERIMENT_STAGES, type Experiment } from '@/data/misc'
 import { bizCost, hasHistory, isCommercial, isOperating, knownSum, sharedTotal, simCustomers, simMrr, totals } from '@/lib/metrics'
 import { cn, num, pct, sum, usd } from '@/lib/utils'
 import { useStore } from '@/store'
@@ -33,13 +33,21 @@ function ExperimentDialog({ open, onOpenChange, defaultBiz }: { open: boolean; o
   const { businesses, addExperiment } = useStore()
   const owned = businesses.filter(isCommercial)
   const [f, setF] = React.useState({ biz: defaultBiz ?? owned[0]?.id ?? '', name: '', channel: CHANNELS[0], hypothesis: '', budget: 30, success: '' })
+  const [saving, setSaving] = React.useState(false)
   React.useEffect(() => { if (open) setF((x) => ({ ...x, biz: defaultBiz ?? x.biz })) }, [open, defaultBiz])
   const ok = f.name.trim() && f.hypothesis.trim() && f.success.trim()
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader><DialogTitle>Propose a growth experiment</DialogTitle><DialogDescription>An agent runs it after you approve. Success is defined before it starts and is measured in sign-ups and paying customers.</DialogDescription></DialogHeader>
-        <form onSubmit={(e) => { e.preventDefault(); if (!ok) return; addExperiment({ ...f, spent: 0, status: 'Proposed', leads: 0, signups: 0, paid: null, agentId: 'marketing' }); onOpenChange(false); setF((x) => ({ ...x, name: '', hypothesis: '', success: '' })) }} className="contents">
+        <form onSubmit={async (e) => {
+          e.preventDefault()
+          if (!ok || saving) return
+          setSaving(true)
+          const saved = await addExperiment({ ...f, spent: 0, status: 'Proposed', leads: 0, signups: 0, paid: null, agentId: 'marketing' })
+          setSaving(false)
+          if (saved) { onOpenChange(false); setF((x) => ({ ...x, name: '', hypothesis: '', success: '' })) }
+        }} className="contents">
           <DialogBody className="grid gap-3 sm:grid-cols-2">
             <Field label="Business" htmlFor="ex-biz"><Select id="ex-biz" value={f.biz} onChange={(v) => setF({ ...f, biz: v })} options={owned.map((b) => ({ value: b.id, label: b.name }))} /></Field>
             <Field label="Channel" htmlFor="ex-ch"><Select id="ex-ch" value={f.channel} onChange={(v) => setF({ ...f, channel: v })} options={CHANNELS.map((c) => ({ value: c, label: c }))} /></Field>
@@ -48,24 +56,29 @@ function ExperimentDialog({ open, onOpenChange, defaultBiz }: { open: boolean; o
             <Field label="Budget ($)" htmlFor="ex-budget"><Input id="ex-budget" type="number" min={0} value={f.budget} onChange={(e) => setF({ ...f, budget: Number(e.target.value) })} /></Field>
             <Field label="Success criteria" htmlFor="ex-success"><Input id="ex-success" value={f.success} onChange={(e) => setF({ ...f, success: e.target.value })} placeholder="For example: 2 paying customers in 21 days" /></Field>
           </DialogBody>
-          <DialogFooter><Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button><Button type="submit" disabled={!ok}>Propose experiment</Button></DialogFooter>
+          <DialogFooter><Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button><Button type="submit" disabled={!ok || saving}>Propose experiment</Button></DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
   )
 }
 
-const EXP_FLOW: ExpStatus[] = ['Proposed', 'Approved', 'Running', 'Measuring', 'Completed']
 function ExperimentCard({ e }: { e: Experiment }) {
-  const { updateExperiment, toast, emergencyStop } = useStore()
+  const { updateExperiment, toast, emergencyStop, approvals, set, nav, settings } = useStore()
+  const approval = approvals.find((a) => a.id === `ap-exp-${e.id}`)
+  const needsApproval = e.status === 'Proposed' && e.budget > 0 && (settings.mode === 'live' || !!approval)
   const next = () => {
+    if (needsApproval && approval) {
+      set({ focusApprovalId: approval.id })
+      nav('approvals')
+      return
+    }
     if (emergencyStop) return toast('Emergency stop is on.', 'danger')
-    const i = EXP_FLOW.indexOf(e.status)
+    const i = EXPERIMENT_STAGES.indexOf(e.status)
     if (e.status === 'Measuring') updateExperiment(e.id, { status: 'Completed', recommendation: e.signups >= 4 ? 'Modify' : 'Discontinue', result: `${e.signups} sign-ups for ${usd(e.spent)}. Paid conversions: ${e.paid === null ? 'unverified' : e.paid}.` })
-    else updateExperiment(e.id, { status: EXP_FLOW[i + 1], spent: e.status === 'Running' ? Math.max(e.spent, Math.round(e.budget * 0.8)) : e.spent })
-    toast(`Experiment moved to ${e.status === 'Measuring' ? 'Completed' : EXP_FLOW[i + 1]}`)
+    else updateExperiment(e.id, { status: EXPERIMENT_STAGES[i + 1] })
   }
-  const label = { Proposed: 'Approve', Approved: 'Start', Running: 'Stop and measure', Measuring: 'Record result', Completed: '' }[e.status]
+  const label = needsApproval ? (approval ? 'Review approval' : 'Request approval') : { Proposed: 'Approve', Approved: 'Start', Running: 'Stop and measure', Measuring: 'Record result', Completed: '' }[e.status]
   return (
     <div className={cn('rounded-md border bg-card p-2.5 text-[12.5px]', e.status === 'Proposed' ? 'border-dashed border-border-strong' : 'border-border')}>
       <div className="flex items-start justify-between gap-2"><span className="font-medium leading-snug">{e.name}</span>{e.simulated && <Badge variant="sim">Sim</Badge>}</div>
@@ -182,7 +195,7 @@ export function GrowthPanel({ bizId }: { bizId?: string }) {
       <div className="mt-5 mb-2 flex items-center justify-between gap-2"><h2 className="text-sm font-semibold">Growth experiments</h2><span className="text-[11.5px] text-muted-foreground">Identify → hypothesize → budget → define success → execute → measure → scale, modify or stop</span></div>
       <div className="scroll-thin -mx-4 overflow-x-auto px-4 pb-2 lg:-mx-6 lg:px-6">
         <div className="grid min-w-[1100px] grid-cols-5 gap-2.5">
-          {EXP_FLOW.map((s) => { const col = exps.filter((e) => e.status === s); return (
+          {EXPERIMENT_STAGES.map((s) => { const col = exps.filter((e) => e.status === s); return (
             <div key={s} className="rounded-lg border border-border bg-subtle"><div className="flex items-center gap-1.5 border-b border-border px-2.5 py-2 text-xs font-semibold">{s}<span className="num rounded-full bg-muted px-1.5 font-mono text-[10px] text-muted-foreground">{col.length}</span></div>
               <div className="flex min-h-24 flex-col gap-2 p-2">{col.map((e) => <ExperimentCard key={e.id} e={e} />)}{col.length === 0 && <div className="py-6 text-center text-[11px] text-muted-foreground">None</div>}</div></div>) })}
         </div>

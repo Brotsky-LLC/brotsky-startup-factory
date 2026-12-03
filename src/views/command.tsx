@@ -13,6 +13,7 @@ import { Select } from '@/components/kit/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/kit/tabs'
 import { Table, TBody, TD, TH, THead, TR } from '@/components/kit/table'
 import { STAGE_PHASE, type Business } from '@/data/core'
+import { requestedMonthlyBudget } from '@/data/misc'
 import { autonomyScore, bizCost, hasHistory, isCommercial, isOperating, series, simCustomers, simMrr, totals } from '@/lib/metrics'
 import { cn, num, usd } from '@/lib/utils'
 import { useStore } from '@/store'
@@ -461,7 +462,8 @@ export function Approvals() {
   const [modCost, setModCost] = React.useState('')
   const [mode, setMode] = React.useState<null | 'modify' | 'info'>(null)
   const [noteText, setNoteText] = React.useState('')
-  React.useEffect(() => { setMode(null); setModCost(sel ? String(sel.cost) : ''); setNoteText('') }, [sel?.id]) // eslint-disable-line
+  const requestedBudget = sel ? requestedMonthlyBudget(sel) : null
+  React.useEffect(() => { setMode(null); setModCost(sel ? String(requestedBudget ?? sel.cost) : ''); setNoteText('') }, [sel?.id]) // eslint-disable-line
   const handled = policies.reduce((s, p) => s + p.handled, 0)
   const demo = useDemo()
   const pendingCount = approvals.filter((a) => a.status === 'pending').length
@@ -500,7 +502,7 @@ export function Approvals() {
               <Card>
                 <CardHeader className="items-start"><div className="min-w-0"><div className="label-caps mb-1">{sel.type}</div><h2 className="text-base font-semibold leading-snug">{sel.title}</h2></div>{sel.simulated && <Badge variant="sim">Simulated scenario</Badge>}</CardHeader>
                 <CardContent className="space-y-4">
-                  <DL rows={[['Requesting agent', <AgentChip id={sel.agentId} />], ['Affected business', <BizName id={sel.biz} />], ['Estimated cost', <span className="num font-mono font-medium">{usd(sel.cost)}</span>], ['Expected benefit', sel.benefit]]} />
+                  <DL rows={[['Requesting agent', <AgentChip id={sel.agentId} />], ['Affected business', <BizName id={sel.biz} />], ['Estimated cost', <span className="num font-mono font-medium">{usd(sel.cost, { cents: true })}</span>], ['Expected benefit', sel.benefit]]} />
                   <div className="grid gap-4 md:grid-cols-2">
                     <section><h3 className="label-caps mb-1.5">Rationale</h3><p className="text-[12.5px] leading-relaxed">{sel.rationale}</p></section>
                     <section><h3 className="label-caps mb-1.5">Supporting evidence</h3><BriefList items={sel.evidence} /></section>
@@ -514,8 +516,13 @@ export function Approvals() {
                 {sel.status === 'pending' ? (
                   <div className="border-t border-border p-3.5">
                     {mode === 'modify' && (
-                      <form className="mb-3 flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); decideApproval(sel.id, 'modified', `cost changed to ${usd(Number(modCost) || 0)}${noteText ? '; ' + noteText : ''}`, Number(modCost) || 0) }}>
-                        <Field label="Approved cost ($)" htmlFor="mod-cost" className="w-32"><Input id="mod-cost" type="number" min={0} value={modCost} onChange={(e) => setModCost(e.target.value)} /></Field>
+                      <form className="mb-3 flex flex-wrap items-end gap-2" onSubmit={(e) => {
+                        e.preventDefault()
+                        const amount = Number(modCost)
+                        const decision = `${requestedBudget === null ? 'Approved cost' : 'Approved monthly budget'} ${usd(amount, { cents: true })}`
+                        decideApproval(sel.id, 'modified', [decision, noteText.trim()].filter(Boolean).join('. '), amount)
+                      }}>
+                        <Field label={requestedBudget === null ? 'Approved cost ($)' : 'Monthly budget ($)'} htmlFor="mod-cost" className="w-36"><Input id="mod-cost" type="number" required min={0} step="any" value={modCost} onChange={(e) => setModCost(e.target.value)} /></Field>
                         <Field label="Condition or change" htmlFor="mod-note" className="min-w-48 flex-1"><Input id="mod-note" value={noteText} onChange={(e) => setNoteText(e.target.value)} placeholder="For example: pilot with 10 first" /></Field>
                         <Button type="submit" variant="success">Approve with changes</Button><Button type="button" variant="ghost" onClick={() => setMode(null)}>Cancel</Button>
                       </form>

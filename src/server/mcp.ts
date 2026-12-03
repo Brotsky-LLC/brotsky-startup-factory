@@ -504,11 +504,11 @@ const TOOLS: Record<string, Def> = {
     }).strict(),
     async handle(ctx, i) {
       const b = await bizOr(ctx.t, i.business_id)
-      const r = await E.addExperiment(ctx.t, { biz: b.id, name: i.name, channel: i.channel, hypothesis: i.hypothesis, budget: i.budget, spent: 0, success: i.success, status: 'Proposed', leads: 0, signups: 0, paid: null, agentId: ctx.routine?.agentId ?? 'growth' }, ctx.client.name, false)
-      const id = r.data!
+      const r = await E.addExperiment(ctx.t, { biz: b.id, name: i.name, channel: i.channel, hypothesis: i.hypothesis, budget: i.budget, spent: 0, success: i.success, status: 'Proposed', leads: 0, signups: 0, paid: null, agentId: ctx.routine?.agentId ?? 'growth' }, ctx.client.name, false, ctx.client.id)
+      if (!r.data) return refuse(r.toasts[0]?.text ?? 'The experiment could not be proposed.')
+      const id = r.data
       if (i.budget <= 0) return { experiment_id: id, status: 'Proposed' }
-      const ap = await approvalRequest(ctx, { id: `ap-exp-${id}`, title: `Run “${i.name}” for ${b.name} ($${i.budget})`, type: 'Experiment', biz: b.id, rationale: i.hypothesis, cost: i.budget, benefit: `Success means: ${i.success}`, noAction: 'The experiment stays proposed and nothing is spent.' })
-      return { experiment_id: id, status: 'Proposed', approval_id: ap.approval_id, approval_status: ap.status, note: ap.note }
+      return { experiment_id: id, status: 'Proposed', approval_id: `ap-exp-${id}`, approval_status: 'pending', note: 'Only the founder can decide this in the Approval Center.' }
     },
   }),
   record_experiment_result: def({

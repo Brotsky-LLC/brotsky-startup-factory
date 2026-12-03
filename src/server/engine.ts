@@ -15,7 +15,7 @@ import * as s from '@/db/schema'
 import type { RunLog, RunTaskState } from '@/db/schema'
 import { STAGES, STAGE_PHASE, type Business, type Stage } from '@/data/core'
 import type { OppStatus } from '@/data/opportunities'
-import type { Approval, Experiment, Policy, KnowledgeDoc } from '@/data/misc'
+import { EXPERIMENT_STAGES, requestedMonthlyBudget, type Approval, type Experiment, type Policy, type KnowledgeDoc } from '@/data/misc'
 import type { Playbook, TaskDef } from '@/data/workflows'
 import type { Routine, Agent } from '@/data/agents'
 import type { ClientId } from '@/data/control'
@@ -232,10 +232,24 @@ export async function setOppStatus(t: Tx, id: string, status: OppStatus): Promis
   return ok(toasts)
 }
 
-export async function decideApproval(t: Tx, id: string, status: Approval['status'], note?: string, newCost?: number): Promise<Result> {
-  const [a] = await t.select().from(s.approvals).where(eq(s.approvals.id, id))
+export async function decideApproval(t: Tx, id: string, status: Approval['status'], note?: string, amount?: number): Promise<Result> {
+  const [a] = await t.select().from(s.approvals).where(eq(s.approvals.id, id)).for('update')
   if (!a || a.status === status) return { ok: false, toasts: [] }
-  await t.update(s.approvals).set({ status, note: note ?? null, ...(newCost !== undefined ? { cost: newCost } : {}) }).where(eq(s.approvals.id, id))
+  const canReopen = status === 'pending' && (a.status === 'deferred' || a.status === 'info-requested')
+  if (a.status !== 'pending' && !canReopen) return fail('This approval has already been decided.')
+  const requestedBudget = requestedMonthlyBudget(a)
+  const modifiedAmount = status === 'modified' ? amount : undefined
+  if (status === 'modified' && (modifiedAmount === undefined || !Number.isFinite(modifiedAmount) || modifiedAmount < 0)) return fail('Enter a valid approved amount.')
+  const approvedBudget = modifiedAmount ?? requestedBudget
+  let approvedCost = modifiedAmount ?? a.cost
+  if (requestedBudget !== null && (status === 'approved' || status === 'modified')) {
+    const [business] = await t.select({ budget: s.businesses.budget }).from(s.businesses).where(eq(s.businesses.id, a.biz)).for('update')
+    if (!business) return fail('The business for this request no longer exists.')
+    if (approvedBudget === null || approvedBudget > 100_000) return fail('Enter a monthly budget of $100,000 or less.')
+    approvedCost = Math.max(0, approvedBudget - (business.budget ?? 0))
+  }
+  if (id.startsWith('ap-exp-') && approvedCost > 10_000) return fail('Enter an experiment budget of $10,000 or less.')
+  await t.update(s.approvals).set({ status, note: note ?? null, cost: approvedCost }).where(eq(s.approvals.id, id))
   await audit(t, { actor: 'founder', kind: 'decision', text: `Founder ${status === 'info-requested' ? 'requested more information on' : status} “${a.title}”${note ? ` (${note})` : ''}` })
   await logActivity(t, { agentId: 'founder', biz: a.biz, text: `${status === 'approved' ? 'Approved' : status === 'rejected' ? 'Rejected' : status === 'deferred' ? 'Deferred' : status === 'modified' ? 'Approved with changes' : status === 'pending' ? 'Reopened' : 'Asked for more information on'}: ${a.title}`, kind: 'founder' })
   await bump(t)
@@ -257,11 +271,9 @@ export async function decideApproval(t: Tx, id: string, status: Approval['status
     const b = await getBiz(t, 'postpuffin')
     if (b?.eng) await updateBizRow(t, 'postpuffin', { eng: { ...b.eng, prodErrors: 2, deploy: 'healthy' } })
   } else if (id.startsWith('ap-exp-')) {
-    // Experiment proposals filed through the MCP: approval moves them to Approved.
-    await t.update(s.experiments).set({ status: 'Approved' }).where(eq(s.experiments.id, id.slice(7)))
-  } else if (id.startsWith('ap-budget-')) {
-    const m = a.title.match(/to \$([\d,.]+)/)
-    if (m) await updateBizRow(t, a.biz, { budget: Number(m[1].replace(/,/g, '')) })
+    await t.update(s.experiments).set({ status: 'Approved', budget: approvedCost }).where(eq(s.experiments.id, id.slice(7)))
+  } else if (requestedBudget !== null && approvedBudget !== null) {
+    await updateBizRow(t, a.biz, { budget: approvedBudget })
   }
   return ok(toasts)
 }
@@ -315,20 +327,58 @@ export async function updateBiz(t: Tx, id: string, p: BizPatch): Promise<Result>
   return ok()
 }
 
-export async function addExperiment(t: Tx, e: Omit<Experiment, 'id'>, actor = 'founder', toast = true): Promise<Result<string>> {
+async function fileExperimentApproval(t: Tx, e: Pick<Experiment, 'id' | 'biz' | 'name' | 'hypothesis' | 'success' | 'budget' | 'agentId'>, source: string) {
+  const business = await getBiz(t, e.biz)
+  const result = await t.insert(s.approvals).values({
+    id: `ap-exp-${e.id}`, title: `Run “${e.name}” for ${business?.name ?? e.biz} ($${e.budget})`,
+    type: 'Experiment', biz: e.biz, agentId: e.agentId, rationale: e.hypothesis, cost: e.budget,
+    evidence: [], risks: [], alternatives: [], benefit: `Success means: ${e.success}`,
+    noAction: 'The experiment stays proposed and nothing is spent.', priority: 'medium', status: 'pending',
+    age: 'Just now', source,
+  }).onConflictDoNothing().returning({ id: s.approvals.id })
+  if (result.length) await notify(t, 'New approval request', `Review the budget for “${e.name}”.`, 'approvals')
+}
+
+export async function addExperiment(t: Tx, e: Omit<Experiment, 'id'>, actor = 'founder', toast = true, source = actor): Promise<Result<string>> {
   const id = uid('ex')
+  if (!Number.isFinite(e.budget) || e.budget < 0 || e.budget > 10_000) return fail('Enter an experiment budget between $0 and $10,000.')
+  const business = await getBiz(t, e.biz)
+  if (business?.kind !== 'owned' || business.review !== 'accepted') return fail('Choose an active business for the experiment.')
   // Paid conversions are never entered by hand or by an agent: they wait for a billing source.
-  await t.insert(s.experiments).values({ ...e, id, paid: null, recommendation: e.recommendation ?? null, result: e.result ?? null, simulated: e.simulated ?? false })
+  await t.insert(s.experiments).values({ ...e, id, status: 'Proposed', spent: 0, paid: null, recommendation: null, result: null, simulated: false, source })
+  if (e.budget > 0) await fileExperimentApproval(t, { ...e, id }, source)
   await audit(t, { actor, kind: 'decision', text: `${actor === 'founder' ? 'Founder' : actor} proposed experiment “${e.name}” (${e.channel}, $${e.budget})` })
   await bump(t)
   return ok(toast ? [{ text: 'Experiment proposed. It runs once you approve it.', tone: 'success' }] : [], id)
 }
 
-export type ExpPatch = Partial<Pick<Experiment, 'status' | 'recommendation' | 'result' | 'budget' | 'spent'>>
+export type ExpPatch = Partial<Pick<Experiment, 'status' | 'recommendation' | 'result'>>
 export async function updateExperiment(t: Tx, id: string, p: ExpPatch): Promise<Result> {
-  await t.update(s.experiments).set(p).where(eq(s.experiments.id, id))
+  const [e] = await t.select().from(s.experiments).where(eq(s.experiments.id, id)).for('update')
+  if (!e) return fail('Experiment not found.')
+  const st = await settingsRow(t)
+  const status = p.status ?? e.status
+  if (status !== e.status) {
+    if (st.emergencyStop) return fail('Emergency stop is on.', 'danger')
+    if (status !== EXPERIMENT_STAGES[EXPERIMENT_STAGES.indexOf(e.status) + 1]) return fail('Refresh the experiment before changing its status.')
+    if (status === 'Approved' && e.budget > 0 && (st.mode === 'live' || e.source !== 'demo')) {
+      const [approval] = await t.select({ id: s.approvals.id }).from(s.approvals).where(eq(s.approvals.id, `ap-exp-${id}`))
+      if (!approval) {
+        await fileExperimentApproval(t, e, e.source)
+        await bump(t)
+      }
+      return ok([{ text: 'Review the budget in Approval Center.', tone: 'info' }])
+    }
+  }
+  const demoSpend = st.mode === 'demo' && e.source === 'demo' && e.status === 'Running' && status === 'Measuring'
+  await t.update(s.experiments).set({
+    status,
+    ...(p.recommendation !== undefined && { recommendation: p.recommendation }),
+    ...(p.result !== undefined && { result: p.result }),
+    ...(demoSpend && { spent: Math.max(e.spent, Math.round(e.budget * 0.8)) }),
+  }).where(eq(s.experiments.id, id))
   await bump(t)
-  return ok()
+  return ok(status !== e.status ? [{ text: `Experiment moved to ${status}`, tone: 'success' }] : [])
 }
 
 export type AgentPatch = Partial<Pick<Agent, 'autonomy' | 'spendLimit' | 'status' | 'businesses' | 'mcp'>>
