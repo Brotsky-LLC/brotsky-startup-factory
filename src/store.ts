@@ -99,15 +99,15 @@ interface Actions {
   refresh: () => void
   moveStage: (id: string, stage: Stage) => Promise<boolean>
   setOppStatus: (id: string, status: OppStatus) => void
-  decideApproval: (id: string, status: Approval['status'], note?: string, newCost?: number) => void
+  decideApproval: (id: string, status: Approval['status'], note?: string, amount?: number) => void
   toggleRun: (id: string) => void
   approveTask: (runId: string, taskId: string) => void
   fastForward: (runId: string) => void
   executePlaybook: (pbId: string, bizId: string) => void
   launchBusiness: (bizId: string) => void
   createBusiness: (name: string, description: string, budget: number) => Promise<string | undefined>
-  addExperiment: (e: Omit<Experiment, 'id'>) => void
-  updateExperiment: (id: string, p: Partial<Pick<Experiment, 'status' | 'recommendation' | 'result' | 'budget' | 'spent'>>) => void
+  addExperiment: (e: Omit<Experiment, 'id'>) => Promise<boolean>
+  updateExperiment: (id: string, p: Partial<Pick<Experiment, 'status' | 'recommendation' | 'result'>>) => void
   updateBiz: (id: string, p: Partial<Pick<Business, 'budget' | 'autonomy' | 'reviewClass' | 'objectives' | 'nextAction' | 'founderHours' | 'agentIds'>>) => void
   updateAgent: (id: string, p: Partial<Pick<Agent, 'autonomy' | 'spendLimit' | 'status' | 'businesses' | 'mcp'>>) => void
   reviewValidation: () => void
@@ -214,10 +214,7 @@ const api = createStore<State>()((set, get) => {
       set((s) => ({ opportunities: s.opportunities.map((o) => (o.id === id ? { ...o, status } : o)) }))
       void act(A.setOppStatusAction(id, status))
     },
-    decideApproval: (id, status, note, newCost) => {
-      set((s) => ({ approvals: s.approvals.map((a) => (a.id === id ? { ...a, status, note, ...(newCost !== undefined ? { cost: newCost } : {}) } : a)) }))
-      void act(A.decideApprovalAction(id, status, note, newCost))
-    },
+    decideApproval: (id, status, note, amount) => void act(A.decideApprovalAction(id, status, note, amount)),
     toggleRun: (id) => void act(A.toggleRunAction(id)),
     approveTask: (runId, taskId) => {
       set((s) => ({ runs: s.runs.map((r) => (r.id === runId ? { ...r, state: { ...r.state, [taskId]: { ...r.state[taskId], approved: true } } } : r)) }))
@@ -227,8 +224,8 @@ const api = createStore<State>()((set, get) => {
     executePlaybook: (pbId, bizId) => void act(A.executePlaybookAction(pbId, bizId)),
     launchBusiness: (bizId) => void act(A.launchBusinessAction(bizId)),
     createBusiness: async (name, description, budget) => (await act(A.createBusinessAction(name, description, budget)))?.data,
-    addExperiment: (e) => void act(A.addExperimentAction(e)),
-    updateExperiment: (id, p) => { patch('experiments', id, p); void act(A.updateExperimentAction(id, p)) },
+    addExperiment: async (e) => !!(await act(A.addExperimentAction(e)))?.ok,
+    updateExperiment: (id, p) => void act(A.updateExperimentAction(id, p)),
     updateBiz: (id, p) => { patch('businesses', id, p); void act(A.updateBizAction(id, p)) },
     updateAgent: (id, p) => { patch('agents', id, p); void act(A.updateAgentAction(id, p)) },
     updateRoutine: (id, p) => { patch('routines', id, p); void act(A.updateRoutineAction(id, p)) },
