@@ -27,6 +27,7 @@ import { getRoutineSpec } from '@/data/control'
 import * as Setup from '@/server/setup'
 import { CRITERIA, weighted, type CriterionKey } from '@/data/opportunities'
 import { buildRoutinePrompt } from '@/lib/routine-prompt'
+import * as Runner from '@/server/runner'
 
 type ClientRow = typeof s.aiClients.$inferSelect
 type AccountRow = typeof s.aiClientAccounts.$inferSelect
@@ -41,7 +42,7 @@ const refuse = (reason: string): never => { throw new Refusal(reason) }
 
 interface Ctx { t: Tx; client: ClientRow; run: RunRow | null; routine: RoutineRow | null; tool: ToolRow; company: string; demo: boolean }
 /** The onboarding routine. Anything created in one of its runs waits for the founder's review. */
-const SETUP = 'r-setup'
+const SETUP = Runner.SETUP
 const inSetup = (ctx: Pick<Ctx, 'run'>) => ctx.run?.routineId === SETUP
 const reviewSubject = (routine: RoutineRow | null) => routine?.spec?.subject
 interface Def<S extends z.ZodObject = z.ZodObject> {
@@ -52,8 +53,12 @@ interface Def<S extends z.ZodObject = z.ZodObject> {
 }
 const def = <S extends z.ZodObject>(d: Def<S>) => d as unknown as Def
 
-/** Run bookkeeping stays possible for read-only clients, so a run can always be closed. */
-const BOOKKEEPING = new Set(['start_run', 'log_run_step', 'finish_run'])
+/** Run bookkeeping stays possible for read-only clients, so a run can always be reported and closed. */
+const BOOKKEEPING = new Set(['start_run', 'log_run_step', 'set_run_status', 'finish_run'])
+/** Every run may report on itself, whatever its routine's tool list says. */
+const RUN_TOOLS = ['start_run', 'log_run_step', 'set_run_status', 'finish_run']
+/** Tools answered before any run exists. */
+const NO_RUN = new Set(['check_in', 'start_run'])
 const runId = z.string().describe('The run_id returned by start_run')
 const bizId = z.string().describe('Business id, for example "mergeboat"')
 const NO_REVENUE = 'Revenue and customers are recorded only by a connected billing source. No AI client can write them.'
@@ -121,6 +126,11 @@ async function approvalRequest(ctx: Ctx, a: { id?: string; title: string; type: 
     age: 'Just now', source: ctx.client.id,
   })
   await E.notify(ctx.t, 'New approval request', `${ctx.client.name}: ${a.title}`, 'approvals', 'info')
+  if (ctx.run && ctx.routine) {
+    const now = new Date()
+    await ctx.t.update(s.routineRuns).set({ state: 'waiting_approval', currentStep: `Waiting on approval: ${a.title}`.slice(0, 300), statusAt: now, leaseExpiresAt: Runner.leaseUntil(ctx.routine, 'waiting_approval', now) }).where(eq(s.routineRuns.id, ctx.run.id))
+    ctx.run.leaseExpiresAt = Runner.leaseUntil(ctx.routine, 'waiting_approval', now)
+  }
   return { approval_id: id, status: 'pending', note: 'Only the founder can decide this, in the Approval Center. Check back with get_approval_decision.' }
 }
 
@@ -563,8 +573,13 @@ const TOOLS: Record<string, Def> = {
       return { routines: rows.map((r) => ({ id: r.id, name: r.name, schedule: r.schedule, client: r.clientId, agent: r.agentId, autonomy: `L${r.autonomy}`, enabled: r.enabled, tools: getRoutineSpec(r)?.tools ?? [] })) }
     },
   }),
+  check_in: def({
+    schema: z.object({ note: z.string().max(300).optional().describe('Optional: anything the runner wants recorded with this check-in') }).strict(),
+    // Handled by callTool: check_in needs no run and answers "stop" instead of refusing.
+    async handle() { return null },
+  }),
   start_run: def({
-    schema: z.object({ routine_id: z.string().describe('The routine this scheduled task runs, for example "r-brief"') }).strict(),
+    schema: z.object({ routine_id: z.string().describe('The routine to claim and run, for example "r-brief"') }).strict(),
     // Handled by callTool: start_run answers "stop" instead of refusing.
     async handle() { return null },
   }),
@@ -572,15 +587,58 @@ const TOOLS: Record<string, Def> = {
     schema: z.object({ run_id: runId, text: z.string().min(1).max(600), kind: z.enum(['info', 'done', 'blocked']).default('info') }).strict(),
     async handle({ t, run }, i) {
       await t.insert(s.routineRunSteps).values({ runId: run!.id, text: i.text, kind: i.kind })
+      if (run!.state === 'claimed') await t.update(s.routineRuns).set({ state: 'working', currentStep: i.text.slice(0, 300), statusAt: new Date() }).where(eq(s.routineRuns.id, run!.id))
       return { logged: true }
     },
   }),
-  finish_run: def({
-    schema: z.object({ run_id: runId, summary: z.string().min(1).max(2000) }).strict(),
+  set_run_status: def({
+    schema: z.object({
+      run_id: runId,
+      status: z.enum(['working', 'blocked', 'waiting_approval']).describe('working: making progress. blocked: stuck and cannot continue. waiting_approval: paused on a founder decision'),
+      current_step: z.string().min(1).max(300).describe('What you are doing now, or what you were doing when you got stuck'),
+      progress: z.number().int().min(0).max(100).optional().describe('Rough percent done, if you can tell'),
+      blocked_on: z.string().min(1).max(600).optional().describe('Required when blocked: exactly what is missing (a credential, a decision, a failing tool, missing data)'),
+      needs: z.enum(['founder', 'another_ai', 'retry_later']).optional().describe('Required when blocked: who or what can unblock it'),
+    }).strict(),
     async handle({ t, run, routine, client }, i) {
-      await t.update(s.routineRuns).set({ status: 'finished', summary: i.summary, finishedAt: new Date() }).where(eq(s.routineRuns.id, run!.id))
-      await E.logActivity(t, { agentId: routine?.agentId ?? 'coo', biz: reviewSubject(routine)?.id ?? 'portfolio', text: `${client.name} finished “${routine?.name ?? run!.routineId}”: ${i.summary.split('\n')[0].slice(0, 160)}`, kind: 'done' })
-      return { run_id: run!.id, status: 'finished' }
+      if (i.status === 'blocked' && (!i.blocked_on || !i.needs)) refuse('A blocked status needs blocked_on (what is missing) and needs (founder, another_ai or retry_later).')
+      const now = new Date()
+      const lease = Runner.leaseUntil(routine!, i.status, now)
+      await t.update(s.routineRuns).set({
+        state: i.status, currentStep: i.current_step, progress: i.progress ?? null, statusAt: now, leaseExpiresAt: lease,
+        blockedOn: i.status === 'blocked' ? i.blocked_on! : null, needs: i.status === 'blocked' ? i.needs! : null,
+      }).where(eq(s.routineRuns.id, run!.id))
+      run!.leaseExpiresAt = lease
+      const label = i.status === 'blocked' ? `Blocked: ${i.blocked_on} (needs ${i.needs!.replace('_', ' ')})` : i.status === 'waiting_approval' ? `Waiting on approval: ${i.current_step}` : `Working: ${i.current_step}${i.progress !== undefined ? ` (${i.progress}%)` : ''}`
+      await t.insert(s.routineRunSteps).values({ runId: run!.id, text: label.slice(0, 600), kind: i.status })
+      if (i.status === 'blocked') {
+        await E.notify(t, `${client.name} is blocked`, `“${routine!.name}”: ${i.blocked_on}`.slice(0, 400), 'ai-control', 'warning')
+        await E.logActivity(t, { agentId: routine!.agentId, biz: reviewSubject(routine)?.id ?? 'portfolio', text: `${client.name} is blocked on “${routine!.name}”: ${i.blocked_on!.slice(0, 140)}`, kind: 'blocked' })
+      }
+      return { run_id: run!.id, status: i.status, claim_expires_at: lease.toISOString(), note: i.status === 'working' ? 'Each update or allowed tool call renews your claim.' : 'Your claim is held for 24 hours. When unblocked, call set_run_status working and continue, or finish_run with outcome failed or partial.' }
+    },
+  }),
+  finish_run: def({
+    schema: z.object({
+      run_id: runId,
+      summary: z.string().min(1).max(2000),
+      outcome: z.enum(['done', 'skipped', 'failed', 'partial']).default('done').describe('done: did the work. skipped: decided it was not needed now (say why in the summary). failed: could not do it. partial: some of it'),
+      next_note: z.string().max(800).optional().describe('A note for whoever runs this routine next: what to pick up, what to watch'),
+    }).strict(),
+    async handle({ t, run, routine, client }, i) {
+      const now = new Date()
+      await t.update(s.routineRuns).set({ status: 'finished', state: null, summary: i.summary, outcome: i.outcome, nextNote: i.next_note ?? null, finishedAt: now, blockedOn: null, needs: null }).where(eq(s.routineRuns.id, run!.id))
+      let nextDue: Date | null = null
+      if (routine) {
+        const [st] = await t.select({ tz: s.settings.timeZone }).from(s.settings).where(eq(s.settings.id, 1))
+        const next = await Runner.nextDueAfter(t, routine, run!, i.outcome, st?.tz ?? 'UTC', now)
+        nextDue = next.nextDueAt
+        await t.update(s.routines).set({ lastRunAt: now, lastOutcome: i.outcome, nextDueAt: next.nextDueAt }).where(eq(s.routines.id, routine.id))
+        if (next.failing) await E.notify(t, 'Routine keeps failing', `“${routine.name}” ended ${i.outcome} three times in a row. It moves to its next scheduled slot. Last summary: ${i.summary.split('\n')[0].slice(0, 200)}`, 'ai-control', 'warning')
+      }
+      const verb = i.outcome === 'done' ? 'finished' : i.outcome === 'skipped' ? 'skipped' : i.outcome === 'partial' ? 'partly finished' : 'could not finish'
+      await E.logActivity(t, { agentId: routine?.agentId ?? 'coo', biz: reviewSubject(routine)?.id ?? 'portfolio', text: `${client.name} ${verb} “${routine?.name ?? run!.routineId}”: ${i.summary.split('\n')[0].slice(0, 160)}`, kind: i.outcome === 'failed' ? 'blocked' : 'done' })
+      return { run_id: run!.id, status: 'finished', outcome: i.outcome, next_due_at: nextDue?.toISOString() ?? null }
     },
   }),
   propose_routine_change: def({
@@ -715,7 +773,7 @@ async function guard(t: Tx, client: ClientRow, account: AccountRow | undefined, 
   const [routine] = await t.select().from(s.routines).where(eq(s.routines.id, run.routineId))
   if (!routine?.enabled || routine.state !== 'adopted') refuse(`Routine ${run.routineId} is paused.`)
   if (routine.id !== SETUP && (routine.clientId !== client.id || routine.accountId !== accountId)) refuse('The routine was reassigned. Start a run using its assigned account.')
-  if (!run.allowedTools.includes(tool.name)) refuse(`${tool.name} is not on the tool list for “${routine.name}”. Allowed: ${run.allowedTools.join(', ')}.`)
+  if (!run.allowedTools.includes(tool.name) && !RUN_TOOLS.includes(tool.name)) refuse(`${tool.name} is not on the tool list for “${routine.name}”. Allowed: ${run.allowedTools.join(', ')}.`)
   // In the setup run record_cost only touches records that wait for review, so it needs no more than the setup level.
   const min = run.routineId === SETUP && tool.name === 'record_cost' ? Math.min(tool.min, run.autonomy) : tool.min
   if (min > run.autonomy) refuse(`${tool.name} needs autonomy L${tool.min}. “${routine.name}” runs at L${run.autonomy}.`)
@@ -728,7 +786,10 @@ type StartAnswer = { status: 'go'; run_id: string; [k: string]: unknown } | { st
 
 async function startRun(t: Tx, client: ClientRow, account: AccountRow | undefined, routineId: string): Promise<StartAnswer> {
   const stop = (reason: string): StartAnswer => ({ status: 'stop', reason })
-  const [routine] = await t.select().from(s.routines).where(eq(s.routines.id, routineId))
+  const now = new Date()
+  await Runner.sweepLeases(t, now)
+  // The row lock makes concurrent claims of one routine wait for each other: only one run opens.
+  const [routine] = await t.select().from(s.routines).where(eq(s.routines.id, routineId)).for('update')
   if (!routine) refuse(`No routine with id "${routineId}".`)
   const st = await settings(t)
   if (st?.emergencyStop) return stop('Emergency stop is on. Do nothing else.')
@@ -741,18 +802,35 @@ async function startRun(t: Tx, client: ClientRow, account: AccountRow | undefine
   if (routine.id !== SETUP && routine.clientId !== client.id) return stop(`“${routine.name}” is assigned to ${routine.clientId}, not ${client.id}.`)
   const accountId = account?.id ?? null
   if (routine.accountId !== accountId) return stop(`“${routine.name}” is assigned to a different account.`)
+  const open = await Runner.openRunOf(t, routine.id)
+  if (open) {
+    const mine = open.clientId === client.id && (open.accountId ?? null) === accountId
+    const [owner] = mine ? [client] : await t.select().from(s.aiClients).where(eq(s.aiClients.id, open.clientId as ClientRow['id']))
+    return mine
+      ? stop(`You already have run ${open.id} open for “${routine.name}” (${open.state ?? 'working'}). Continue it with that run_id and close it with finish_run; do not start another.`)
+      : stop(`“${routine.name}” is already claimed by ${owner?.name ?? open.clientId} (run ${open.id}, since ${open.startedAt.toISOString()}). Leave it and move on.`)
+  }
   const [agent] = await t.select().from(s.agents).where(eq(s.agents.id, routine.agentId))
   const spec = getRoutineSpec(routine)
-  const tools = Array.from(new Set([...(spec?.tools ?? []), 'start_run', 'finish_run']))
+  const tools = Array.from(new Set([...(spec?.tools ?? []), ...RUN_TOOLS]))
   const id = E.uid('run')
-  await t.insert(s.routineRuns).values({ id, routineId: routine.id, clientId: client.id, accountId, autonomy: routine.autonomy, allowedTools: tools, status: 'running' })
+  const lease = Runner.leaseUntil(routine, 'claimed', now)
+  const previous = await Runner.previousRun(t, routine.id)
+  await t.insert(s.routineRuns).values({
+    id, routineId: routine.id, clientId: client.id, accountId, autonomy: routine.autonomy, allowedTools: tools, status: 'running',
+    state: 'claimed', statusAt: now, leaseExpiresAt: lease, dueAt: routine.nextDueAt, routineVersion: routine.version,
+  })
   await E.logActivity(t, { agentId: routine.agentId, biz: spec?.subject?.id ?? 'portfolio', text: `${client.name} started “${routine.name}”`, kind: 'active' })
   return {
     status: 'go', run_id: id, routine: { id: routine.id, name: routine.name, schedule: routine.schedule }, agent_role: agent?.role ?? routine.agentId,
     autonomy: `L${routine.autonomy}`, allowed_tools: tools,
+    claim_expires_at: lease.toISOString(), due_at: routine.nextDueAt?.toISOString() ?? null,
+    previous_run: previous,
     instructions: buildRoutinePrompt(routine, agent?.role ?? 'agent', spec, st?.companyName),
     rules: [
       'Pass run_id to every other tool.',
+      `Keep the run's status current with set_run_status: working (with the step you are on), blocked (with blocked_on and needs) or waiting_approval. Updates and allowed tool calls renew your claim; with no activity for ${routine.maxMinutes} minutes the run is marked abandoned.`,
+      'Close every run with finish_run and an outcome: done, skipped (with the reason), failed or partial. Leave a next_note for the next run.',
       'Tools outside allowed_tools are refused and the refusal is audited.',
       'Revenue, customers and paid conversions are never writable. Unverified stays unverified.',
       ...(routine.id === SETUP ? ['Everything you create waits for the founder’s review. Create only what the founder told you; never invent a value.'] : []),
@@ -773,6 +851,18 @@ async function callTool({ clientId, accountId }: ClientIdentity, name: string, r
       const d = TOOLS[name]
       if (!tool || !d) refuse(`There is no tool named ${name}.`)
 
+      if (name === 'check_in') {
+        const parsed = d.schema.safeParse(args)
+        if (!parsed.success) refuse(z.prettifyError(parsed.error))
+        const st = await settings(t)
+        const stopReason = st?.emergencyStop ? 'Emergency stop is on. Do nothing else.' : !client.connected ? `${client.name} is disconnected in AI Control.` : account && !account.connected ? `The ${account.name} account is disconnected in AI Control.` : null
+        const answer = stopReason ? { status: 'stop', reason: stopReason } : await Runner.checkIn(t, client, account)
+        const summary = 'due' in answer ? `: ${answer.due.length} due, ${answer.your_open_runs.length} open` : `: stop (${stopReason})`
+        await E.audit(t, { actor: client.id, accountId, kind: 'tool_call', tool: name, args, outcome: stopReason ? 'refused' : 'allowed', reason: stopReason, text: `${client.name} checked in${summary}` })
+        await E.bump(t)
+        return asText(answer)
+      }
+
       if (name === 'start_run') {
         const parsed = d.schema.safeParse(args)
         if (!parsed.success) refuse(z.prettifyError(parsed.error))
@@ -789,6 +879,7 @@ async function callTool({ clientId, accountId }: ClientIdentity, name: string, r
       const parsed = d.schema.safeParse(args)
       if (!parsed.success) refuse(z.prettifyError(parsed.error))
       const out = await d.handle(ctx, parsed.data as Record<string, unknown>)
+      if (ctx.run && name !== 'finish_run') await Runner.renewLease(t, ctx.run, ctx.routine)
       await E.audit(t, { actor: client.id, accountId, kind: 'tool_call', tool: name, runId: ctx.run?.id, routineId: ctx.routine?.id, args, outcome: 'allowed', text: `${client.name} called ${name}` })
       await t.insert(s.routineRunSteps).values({ runId: ctx.run!.id, text: `${name}: allowed`, kind: 'tool' })
       await E.bump(t)
@@ -817,7 +908,7 @@ async function listTools() {
     delete inputSchema.$schema
     return {
       name: r.name,
-      description: `${r.does}.${r.rule ? ` Rule: ${r.rule}.` : ''} Mode: ${r.mode}. Needs autonomy L${r.min} or higher.${r.name === 'start_run' ? '' : ' Requires run_id from start_run.'}`,
+      description: `${r.does}.${r.rule ? ` Rule: ${r.rule}.` : ''} Mode: ${r.mode}. Needs autonomy L${r.min} or higher.${NO_RUN.has(r.name) ? '' : ' Requires run_id from start_run.'}`,
       inputSchema: inputSchema as { type: 'object'; [k: string]: unknown },
       annotations: { readOnlyHint: r.mode === 'read', destructiveHint: false, openWorldHint: false },
     }
@@ -825,8 +916,8 @@ async function listTools() {
 }
 
 const INSTRUCTIONS = [
-  'Startup Factory. During onboarding, call start_run with routine_id "r-setup". Otherwise call start_run with your routine_id first. If it answers stop, do nothing else.',
-  'Pass the returned run_id to every other tool. Use only the tools start_run lists.',
+  'Startup Factory. On a scheduled wake, call check_in first: it lists your open runs and the routines due now. Claim each routine you run with start_run (during onboarding, routine_id "r-setup"). If either answers stop, do not run that work.',
+  'Pass the returned run_id to every other tool. Use only the tools start_run lists. Report progress with set_run_status and close every run with finish_run and an outcome.',
   'Figures carry a basis (actual, estimate, sample, unverified, not recorded). Never turn an unverified or missing figure into a number.',
   'There is no approve tool. Ask with request_approval; only the founder decides.',
 ].join(' ')
