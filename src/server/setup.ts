@@ -84,15 +84,18 @@ export async function finishOnboarding(t: Tx): Promise<Result> {
 
 export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
 
-export async function createToken(t: Tx, clientId: ClientId, label?: string): Promise<Result<{ token: string; id: string }>> {
+export async function createToken(t: Tx, clientId: ClientId, label?: string, accountId?: string): Promise<Result<{ token: string; id: string }>> {
   const [client] = await t.select().from(s.aiClients).where(eq(s.aiClients.id, clientId))
   if (!client) return fail('Unknown AI client.')
+  const [account] = accountId ? await t.select().from(s.aiClientAccounts).where(and(eq(s.aiClientAccounts.id, accountId), eq(s.aiClientAccounts.clientId, clientId))) : []
+  if (accountId && !account) return fail('That account is unavailable for this AI client.')
+  const connection = account ? `${client.name} · ${account.name}` : client.name
   const token = `bsf_${clientId}_${randomBytes(24).toString('base64url')}`
   const id = uid('tok')
-  await t.insert(s.mcpTokens).values({ id, clientId, hash: hashToken(token), hint: token.slice(-4), label: (label?.trim() || `${client.name} token`).slice(0, 80) })
-  await t.update(s.aiClients).set({ connected: true }).where(eq(s.aiClients.id, clientId))
+  await t.insert(s.mcpTokens).values({ id, clientId, accountId: account?.id ?? null, hash: hashToken(token), hint: token.slice(-4), label: (label?.trim() || `${connection} token`).slice(0, 80) })
+  if (!account) await t.update(s.aiClients).set({ connected: true }).where(eq(s.aiClients.id, clientId))
   await reach(t, 2)
-  await audit(t, { actor: 'founder', kind: 'decision', text: `Founder created an MCP token for ${client.name} (ends …${token.slice(-4)})` })
+  await audit(t, { actor: 'founder', kind: 'decision', text: `Founder created an MCP token for ${connection} (ends …${token.slice(-4)})` })
   await bump(t)
   return ok([], { token, id })
 }
@@ -133,7 +136,7 @@ export async function clientForToken(t: Tx, token: string) {
     if (!client.lastSeenAt) await notify(t, `${client.name} connected`, `${client.name} made its first call to the Factory MCP.`, 'ai-control', 'success')
     await bump(t)
   }
-  return client
+  return { clientId: client.id, accountId: row.accountId }
 }
 
 // ---------------------------------------------------------------------------------------------

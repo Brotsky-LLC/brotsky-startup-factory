@@ -9,7 +9,7 @@ import { founderId, withUser } from '@/server/session'
 import * as E from '@/server/engine'
 import * as Setup from '@/server/setup'
 import * as Manual from '@/server/manual'
-import type { ProjectSubject, Stage } from '@/data/core'
+import type { ProjectSubject, Stage, TagRecordKind } from '@/data/core'
 import type { OppStatus } from '@/data/opportunities'
 import type { Approval, Experiment, Policy } from '@/data/misc'
 import type { Routine } from '@/data/agents'
@@ -33,7 +33,10 @@ export async function updateRoutineAction(id: string, p: Partial<Omit<Routine, '
 export async function addRoutineAction() { return run((t) => E.addRoutine(t)) }
 export async function addPortfolioReviewsAction() { return run((t) => E.addPortfolioReviews(t)) }
 export async function savePortfolioProjectAction(subject: ProjectSubject, id: string | null, input: E.ProjectInput) { return run((t) => E.savePortfolioProject(t, subject, id, input)) }
-export async function setRoutineClientAction(id: string, clientId: ClientId | null) { return run((t) => E.setRoutineClient(t, id, clientId)) }
+export async function setRecordTagsAction(kind: TagRecordKind, id: string, tags: string[]) { return run((t) => E.setRecordTags(t, kind, id, tags)) }
+export async function setRoutineClientAction(id: string, clientId: ClientId | null, accountId?: string | null) { return run((t) => E.setRoutineClient(t, id, clientId, accountId)) }
+export async function addClientAccountAction(clientId: ClientId, name: string) { return run((t) => E.addClientAccount(t, clientId, name)) }
+export async function setAccountAccessAction(id: string, input: Partial<{ connected: boolean; write: boolean }>) { return run((t) => E.setAccountAccess(t, id, input)) }
 export async function setRoutineSetupAction(id: string, done: boolean) { return run((t) => E.setRoutineSetup(t, id, done)) }
 export async function setClientAccessAction(id: ClientId, p: Partial<{ connected: boolean; write: boolean }>) { return run((t) => E.setClientAccess(t, id, p)) }
 export async function updatePolicyAction(id: string, p: Partial<Pick<Policy, 'enabled' | 'limit'>>) { return run((t) => E.updatePolicy(t, id, p)) }
@@ -69,7 +72,7 @@ export async function saveBriefAction(brief: string) { return run((t) => Setup.s
 export async function setOnboardingStepAction(step: number) { return run((t) => Setup.setOnboardingStep(t, step)) }
 export async function saveGuardrailsAction(p: { defaultAutonomy: 1 | 2 | 3 | 4; portfolioBudget: number | null; policies: Record<string, boolean> }) { return run((t) => Setup.saveGuardrails(t, p)) }
 export async function finishOnboardingAction() { return run((t) => Setup.finishOnboarding(t)) }
-export async function createTokenAction(clientId: ClientId, label?: string) { return run((t) => Setup.createToken(t, clientId, label)) }
+export async function createTokenAction(clientId: ClientId, label?: string, accountId?: string) { return run((t) => Setup.createToken(t, clientId, label, accountId)) }
 export async function revokeTokenAction(id: string) { return run((t) => Setup.revokeToken(t, id)) }
 export async function acceptRecordAction(kind: Setup.ReviewKind, id: string) { return run((t) => Setup.acceptRecord(t, kind, id)) }
 export async function deleteRecordAction(kind: Setup.ReviewKind, id: string) { return run((t) => Setup.deleteRecord(t, kind, id)) }

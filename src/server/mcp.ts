@@ -29,6 +29,8 @@ import { CRITERIA, weighted, type CriterionKey } from '@/data/opportunities'
 import { buildRoutinePrompt } from '@/lib/routine-prompt'
 
 type ClientRow = typeof s.aiClients.$inferSelect
+type AccountRow = typeof s.aiClientAccounts.$inferSelect
+type ClientIdentity = { clientId: ClientRow['id']; accountId: string | null }
 type RunRow = typeof s.routineRuns.$inferSelect
 type RoutineRow = typeof s.routines.$inferSelect
 type ToolRow = typeof s.factoryTools.$inferSelect
@@ -98,8 +100,9 @@ async function bizOr(t: Tx, id: string, opts: { pending?: boolean } = {}) {
 }
 
 async function reviewProjects(t: Tx, subject: ProjectSubject) {
-  return t.select({ name: s.portfolioProjects.name, description: s.portfolioProjects.description, status: s.portfolioProjects.status, next_action: s.portfolioProjects.nextAction, url: s.portfolioProjects.url })
-    .from(s.portfolioProjects).where(and(E.portfolioProjectScope(subject), sql`${s.portfolioProjects.status} <> 'Archived'`))
+  return t.select({ name: s.portfolioProjects.name, description: s.portfolioProjects.description, status: s.portfolioProjects.status, next_action: s.portfolioProjects.nextAction, url: s.portfolioProjects.url, tags: s.recordTags.tags })
+    .from(s.portfolioProjects).leftJoin(s.recordTags, and(eq(s.recordTags.recordKind, 'project'), eq(s.recordTags.recordId, s.portfolioProjects.id)))
+    .where(and(E.portfolioProjectScope(subject), sql`${s.portfolioProjects.status} <> 'Archived'`))
     .orderBy(asc(s.portfolioProjects.name))
 }
 
@@ -160,7 +163,7 @@ const TOOLS: Record<string, Def> = {
       if (subject && subject.id !== i.business_id) refuse('This review can only read its assigned portfolio entry.')
       if (subject?.kind === 'external') {
         const entity = await externalReviewEntry(t, subject.id)
-        return { ...entity, kind: 'external', ownership: 'External organization excluded from company rollups', projects: await reviewProjects(t, subject) }
+        return { ...entity, kind: 'external', ownership: 'External organization excluded from company rollups', project_scope: 'All non-archived projects', projects: await reviewProjects(t, subject) }
       }
       const b = await bizOr(t, i.business_id)
       const exps = await t.select().from(s.experiments).where(eq(s.experiments.biz, b.id))
@@ -172,7 +175,7 @@ const TOOLS: Record<string, Def> = {
         days_in_stage: daysSince(b.stageSince),
         metrics: { basis: reported, progress: b.progress, growth: b.growth, engineering: b.eng },
         experiments: exps.map((e) => ({ id: e.id, name: e.name, status: e.status, channel: e.channel, budget: e.budget, spent: e.spent })),
-        ...(subject && { projects: await reviewProjects(t, subject) }),
+        ...(subject && { project_scope: 'All non-archived projects', projects: await reviewProjects(t, subject) }),
       }
     },
   }),
@@ -696,45 +699,53 @@ async function settings(t: Tx) {
 }
 
 /** Checks 1–4 from the header. Returns the context the tool runs with. */
-async function guard(t: Tx, client: ClientRow, tool: ToolRow, args: Record<string, unknown>): Promise<Ctx> {
+async function guard(t: Tx, client: ClientRow, account: AccountRow | undefined, tool: ToolRow, args: Record<string, unknown>): Promise<Ctx> {
   const st = await settings(t)
   if (st?.emergencyStop) refuse('Emergency stop is on. The factory accepts no tool calls until the founder turns it off.')
   if (!client.connected) refuse(`${client.name} is disconnected in AI Control.`)
+  if (account && !account.connected) refuse(`The ${account.name} account is disconnected in AI Control.`)
   const id = args.run_id
   if (typeof id !== 'string' || !id) refuse('run_id is required. Call start_run first and pass the run_id it returns.')
   const [run] = await t.select().from(s.routineRuns).where(eq(s.routineRuns.id, id as string))
   if (!run) refuse(`No run with id "${id}".`)
   if (run.clientId !== client.id) refuse(`Run ${run.id} belongs to ${run.clientId}, not ${client.id}.`)
+  const accountId = account?.id ?? null
+  if (run.accountId !== accountId) refuse('This run belongs to a different account.')
   if (run.status !== 'running') refuse(`Run ${run.id} is ${run.status}. Start a new run.`)
   const [routine] = await t.select().from(s.routines).where(eq(s.routines.id, run.routineId))
   if (!routine?.enabled || routine.state !== 'adopted') refuse(`Routine ${run.routineId} is paused.`)
+  if (routine.id !== SETUP && (routine.clientId !== client.id || routine.accountId !== accountId)) refuse('The routine was reassigned. Start a run using its assigned account.')
   if (!run.allowedTools.includes(tool.name)) refuse(`${tool.name} is not on the tool list for “${routine.name}”. Allowed: ${run.allowedTools.join(', ')}.`)
   // In the setup run record_cost only touches records that wait for review, so it needs no more than the setup level.
   const min = run.routineId === SETUP && tool.name === 'record_cost' ? Math.min(tool.min, run.autonomy) : tool.min
   if (min > run.autonomy) refuse(`${tool.name} needs autonomy L${tool.min}. “${routine.name}” runs at L${run.autonomy}.`)
-  if (tool.mode === 'write' && !client.write && !BOOKKEEPING.has(tool.name)) refuse(`${client.name} has read-only access. Writes are turned off in AI Control.`)
+  const writeDisabled = (tool.mode === 'write' && !client.write) || (tool.mode !== 'read' && account?.write === false)
+  if (writeDisabled && !BOOKKEEPING.has(tool.name)) refuse(`${client.name} has read-only access. Writes are turned off in AI Control.`)
   return { t, client, run, routine, tool, company: st?.companyName ?? 'the company', demo: st?.mode === 'demo' }
 }
 
 type StartAnswer = { status: 'go'; run_id: string; [k: string]: unknown } | { status: 'stop'; reason: string }
 
-async function startRun(t: Tx, client: ClientRow, routineId: string): Promise<StartAnswer> {
+async function startRun(t: Tx, client: ClientRow, account: AccountRow | undefined, routineId: string): Promise<StartAnswer> {
   const stop = (reason: string): StartAnswer => ({ status: 'stop', reason })
   const [routine] = await t.select().from(s.routines).where(eq(s.routines.id, routineId))
   if (!routine) refuse(`No routine with id "${routineId}".`)
   const st = await settings(t)
   if (st?.emergencyStop) return stop('Emergency stop is on. Do nothing else.')
   if (!client.connected) return stop(`${client.name} is disconnected in AI Control.`)
+  if (account && !account.connected) return stop(`The ${account.name} account is disconnected in AI Control.`)
   if (routine.state !== 'adopted') return stop(`“${routine.name}” is a template the founder has not adopted.`)
   if (!routine.enabled) return stop(`“${routine.name}” is paused.`)
   // Company setup runs in whichever client the founder connected first. Every other routine runs only in its assigned client.
   if (routine.id !== SETUP && !routine.clientId) return stop(`“${routine.name}” is not assigned to any AI client yet. The founder assigns it in AI Control.`)
   if (routine.id !== SETUP && routine.clientId !== client.id) return stop(`“${routine.name}” is assigned to ${routine.clientId}, not ${client.id}.`)
+  const accountId = account?.id ?? null
+  if (routine.accountId !== accountId) return stop(`“${routine.name}” is assigned to a different account.`)
   const [agent] = await t.select().from(s.agents).where(eq(s.agents.id, routine.agentId))
   const spec = getRoutineSpec(routine)
   const tools = Array.from(new Set([...(spec?.tools ?? []), 'start_run', 'finish_run']))
   const id = E.uid('run')
-  await t.insert(s.routineRuns).values({ id, routineId: routine.id, clientId: client.id, autonomy: routine.autonomy, allowedTools: tools, status: 'running' })
+  await t.insert(s.routineRuns).values({ id, routineId: routine.id, clientId: client.id, accountId, autonomy: routine.autonomy, allowedTools: tools, status: 'running' })
   await E.logActivity(t, { agentId: routine.agentId, biz: spec?.subject?.id ?? 'portfolio', text: `${client.name} started “${routine.name}”`, kind: 'active' })
   return {
     status: 'go', run_id: id, routine: { id: routine.id, name: routine.name, schedule: routine.schedule }, agent_role: agent?.role ?? routine.agentId,
@@ -750,12 +761,14 @@ async function startRun(t: Tx, client: ClientRow, routineId: string): Promise<St
   }
 }
 
-async function callTool(clientId: string, name: string, rawArgs: Record<string, unknown>): Promise<CallToolResult> {
+async function callTool({ clientId, accountId }: ClientIdentity, name: string, rawArgs: Record<string, unknown>): Promise<CallToolResult> {
   const args = rawArgs ?? {}
   try {
     return await E.tx(async (t) => {
-      const [client] = await t.select().from(s.aiClients).where(eq(s.aiClients.id, clientId as ClientRow['id']))
+      const [client] = await t.select().from(s.aiClients).where(eq(s.aiClients.id, clientId))
       if (!client) refuse(`Unknown AI client "${clientId}".`)
+      const [account] = accountId ? await t.select().from(s.aiClientAccounts).where(and(eq(s.aiClientAccounts.id, accountId), eq(s.aiClientAccounts.clientId, clientId))) : []
+      if (accountId && !account) refuse('That AI account is unavailable.')
       const [tool] = await t.select().from(s.factoryTools).where(eq(s.factoryTools.name, name))
       const d = TOOLS[name]
       if (!tool || !d) refuse(`There is no tool named ${name}.`)
@@ -763,20 +776,20 @@ async function callTool(clientId: string, name: string, rawArgs: Record<string, 
       if (name === 'start_run') {
         const parsed = d.schema.safeParse(args)
         if (!parsed.success) refuse(z.prettifyError(parsed.error))
-        const answer = await startRun(t, client, (parsed.data as { routine_id: string }).routine_id)
+        const answer = await startRun(t, client, account, (parsed.data as { routine_id: string }).routine_id)
         const runId = answer.status === 'go' ? answer.run_id : null
-        await E.audit(t, { actor: client.id, kind: 'tool_call', tool: name, runId, routineId: String(args.routine_id), args, outcome: answer.status === 'go' ? 'allowed' : 'refused', reason: answer.status === 'stop' ? answer.reason : null, text: `${client.name} called start_run for ${args.routine_id}${answer.status === 'stop' ? `: stop (${answer.reason})` : ''}` })
+        await E.audit(t, { actor: client.id, accountId, kind: 'tool_call', tool: name, runId, routineId: String(args.routine_id), args, outcome: answer.status === 'go' ? 'allowed' : 'refused', reason: answer.status === 'stop' ? answer.reason : null, text: `${client.name} called start_run for ${args.routine_id}${answer.status === 'stop' ? `: stop (${answer.reason})` : ''}` })
         if (runId) await t.insert(s.routineRunSteps).values({ runId, text: 'start_run: allowed', kind: 'tool' })
         await E.bump(t)
         return asText(answer)
       }
 
-      const ctx = await guard(t, client, tool, args)
+      const ctx = await guard(t, client, account, tool, args)
       for (const [k, why] of Object.entries(d.forbidden ?? {})) if (k in args) refuse(`${k} is not writable. ${why}`)
       const parsed = d.schema.safeParse(args)
       if (!parsed.success) refuse(z.prettifyError(parsed.error))
       const out = await d.handle(ctx, parsed.data as Record<string, unknown>)
-      await E.audit(t, { actor: client.id, kind: 'tool_call', tool: name, runId: ctx.run?.id, routineId: ctx.routine?.id, args, outcome: 'allowed', text: `${client.name} called ${name}` })
+      await E.audit(t, { actor: client.id, accountId, kind: 'tool_call', tool: name, runId: ctx.run?.id, routineId: ctx.routine?.id, args, outcome: 'allowed', text: `${client.name} called ${name}` })
       await t.insert(s.routineRunSteps).values({ runId: ctx.run!.id, text: `${name}: allowed`, kind: 'tool' })
       await E.bump(t)
       return asText(out)
@@ -789,8 +802,8 @@ async function callTool(clientId: string, name: string, rawArgs: Record<string, 
     await E.tx(async (t) => {
       const runId = typeof args.run_id === 'string' ? args.run_id : null
       const [run] = runId ? await t.select().from(s.routineRuns).where(eq(s.routineRuns.id, runId)) : []
-      await E.audit(t, { actor: clientId, kind: 'tool_call', tool: name, runId: run?.id ?? runId, routineId: run?.routineId ?? (typeof args.routine_id === 'string' ? args.routine_id : null), args, outcome: 'refused', reason, text: `${clientId} called ${name}: refused` })
-      if (run && run.clientId === clientId) await t.insert(s.routineRunSteps).values({ runId: run.id, text: `${name}: refused. ${reason}`, kind: 'refused' })
+      await E.audit(t, { actor: clientId, accountId, kind: 'tool_call', tool: name, runId: run?.id ?? runId, routineId: run?.routineId ?? (typeof args.routine_id === 'string' ? args.routine_id : null), args, outcome: 'refused', reason, text: `${clientId} called ${name}: refused` })
+      if (run && run.clientId === clientId && run.accountId === accountId) await t.insert(s.routineRunSteps).values({ runId: run.id, text: `${name}: refused. ${reason}`, kind: 'refused' })
       await E.bump(t)
     }).catch((err) => console.error('[mcp] could not audit refusal', err))
     return { isError: true, content: [{ type: 'text', text: `Refused: ${reason}` }] }
@@ -819,10 +832,10 @@ const INSTRUCTIONS = [
 ].join(' ')
 
 /** One stateless MCP exchange. The route handler has already resolved the bearer token to a client. */
-export async function handleMcpRequest(req: Request, clientId: string): Promise<Response> {
+export async function handleMcpRequest(req: Request, identity: ClientIdentity): Promise<Response> {
   const server = new Server({ name: 'startup-factory', version: '1.0.0' }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS })
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: await listTools() }))
-  server.setRequestHandler(CallToolRequestSchema, async (r) => callTool(clientId, r.params.name, (r.params.arguments ?? {}) as Record<string, unknown>))
+  server.setRequestHandler(CallToolRequestSchema, async (r) => callTool(identity, r.params.name, (r.params.arguments ?? {}) as Record<string, unknown>))
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
   await server.connect(transport)
   try {
@@ -834,6 +847,5 @@ export async function handleMcpRequest(req: Request, clientId: string): Promise<
 
 /** Resolves a bearer token to its AI client (null when unknown or revoked) and records the call. */
 export async function clientForToken(token: string) {
-  const c = await E.tx((t) => Setup.clientForToken(t, token))
-  return c?.id ?? null
+  return E.tx((t) => Setup.clientForToken(t, token))
 }

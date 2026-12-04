@@ -6,6 +6,7 @@ import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip as RToolti
 import { ArrowRight, Check, Copy, ExternalLink, GitBranch, Hand, Loader2, OctagonX, Play, Plus, RotateCcw, Search, Sparkles, Trash2, Wand2 } from 'lucide-react'
 import { AgentChip, AIBrief, AutonomyBadge, AutonomyPicker, AXIS, BasisBadge, BizMark, BizName, ChartTip, DL, Empty, GRID, KindBadge, Legend, PageHeader, Segmented, Stat, StatusDot } from '@/components/common'
 import { Tooltip } from '@/components/kit/tooltip'
+import { RecordTags, TagFilter } from '@/components/record-tags'
 import { layoutTasks, RunView } from '@/components/Workflow'
 import { Badge } from '@/components/kit/badge'
 import { Button } from '@/components/kit/button'
@@ -283,16 +284,19 @@ function PlaybookWorkspace() {
 /* -------------------------------- Knowledge Base ------------------------------- */
 const K_GROUP: Record<string, string> = { 'Strategic decision': 'Decision records', 'Architecture decision': 'Decision records', 'Founder preference': 'Decision records', 'Failed experiment': 'Experiment results', 'Validation result': 'Experiment results', 'Pricing experiment': 'Experiment results', 'Acquisition strategy': 'Experiment results' }
 export function KnowledgeBase() {
-  const { knowledge, focusNodeId, set, toast, settings } = useStore()
+  const { knowledge, recordTags, focusNodeId, set, toast, settings } = useStore()
   const demo = settings.mode === 'demo'
   const [q, setQ] = React.useState('')
   const [group, setGroup] = React.useState('All')
   const [type, setType] = React.useState('all')
+  const [tag, setTag] = React.useState('')
   const [openId, setOpenId] = React.useState<string | null>(focusNodeId && knowledge.some((k) => k.id === focusNodeId) ? focusNodeId : null)
   React.useEffect(() => { if (focusNodeId) set({ focusNodeId: null }) }, [focusNodeId, set])
   const [adding, setAdding] = React.useState(false)
   const [f, setF] = React.useState({ title: '', type: KNOWLEDGE_TYPES[0], summary: '' })
-  const list = knowledge.filter((k) => (group === 'All' || (K_GROUP[k.type] ?? 'Documents') === group) && (type === 'all' || k.type === type) && (k.title + k.summary + k.body + k.tags.join(' ')).toLowerCase().includes(q.toLowerCase()))
+  const tagsFor = (id: string) => recordTags[`knowledge:${id}`] ?? []
+  const list = knowledge.filter((k) => (group === 'All' || (K_GROUP[k.type] ?? 'Documents') === group) && (type === 'all' || k.type === type)
+    && (!tag || tagsFor(k.id).includes(tag)) && [k.title, k.summary, k.body, ...k.tags, ...tagsFor(k.id)].join(' ').toLowerCase().includes(q.toLowerCase()))
   const doc = knowledge.find((k) => k.id === openId)
   return (
     <>
@@ -308,6 +312,7 @@ export function KnowledgeBase() {
             <div className="relative min-w-52 flex-1"><Search className="absolute left-2 top-2.5 size-3.5 text-muted-foreground" /><Input id="kb-search" aria-label="Search the knowledge base" className="pl-7" placeholder="Search decisions, experiments, patterns and preferences" value={q} onChange={(e) => setQ(e.target.value)} /></div>
             <Segmented ariaLabel="Group" value={group} onChange={setGroup} options={['All', 'Documents', 'Decision records', 'Experiment results'].map((g) => ({ value: g, label: g }))} />
             <Select ariaLabel="Category" value={type} onChange={setType} className="w-48" options={[{ value: 'all', label: 'All categories' }, ...KNOWLEDGE_TYPES.map((t) => ({ value: t, label: t }))]} />
+            <TagFilter tags={knowledge.flatMap((d) => tagsFor(d.id))} value={tag} onChange={setTag} />
           </CardHeader>
           {list.length === 0 ? <div className="p-3.5"><Empty title="Nothing found">Try a broader search, or record the lesson so the next agent finds it.</Empty></div> : list.map((k) => (
             <button key={k.id} onClick={() => setOpenId(k.id)} className="block w-full border-b border-border px-3.5 py-2.5 text-left last:border-0 hover:bg-subtle">
@@ -323,7 +328,7 @@ export function KnowledgeBase() {
           <Card><CardHeader><CardTitle>What is stored</CardTitle></CardHeader><CardContent className="flex flex-wrap gap-1.5">{KNOWLEDGE_TYPES.map((t) => <button key={t} onClick={() => setType(type === t ? 'all' : t)}><Badge variant={type === t ? 'primary' : 'outline'}>{t} · {knowledge.filter((k) => k.type === t).length}</Badge></button>)}</CardContent></Card>
         </div>
       </div>
-      <Dialog open={!!doc} onOpenChange={(o) => !o && setOpenId(null)}>{doc && <SheetContent><DialogHeader><DialogTitle className="text-base">{doc.title}</DialogTitle><DialogDescription>{doc.type} · {doc.biz} · {doc.date}</DialogDescription></DialogHeader><DialogBody className="space-y-4"><AIBrief title="Summary"><p>{doc.summary}</p></AIBrief><p className="max-w-[65ch] text-[13px] leading-relaxed">{doc.body}</p><div className="flex flex-wrap gap-1.5">{doc.tags.map((t) => <Badge key={t} className="font-mono">{t}</Badge>)}</div><p className="text-xs text-muted-foreground">Retrieved by agents {doc.usedBy} times in the last 30 days (sample).</p></DialogBody></SheetContent>}</Dialog>
+      <Dialog open={!!doc} onOpenChange={(o) => !o && setOpenId(null)}>{doc && <SheetContent><DialogHeader><DialogTitle className="text-base">{doc.title}</DialogTitle><DialogDescription>{doc.type} · {doc.biz} · {doc.date}</DialogDescription></DialogHeader><DialogBody className="space-y-4"><AIBrief title="Summary"><p>{doc.summary}</p></AIBrief><p className="max-w-[65ch] text-[13px] leading-relaxed">{doc.body}</p><RecordTags key={doc.id} kind="knowledge" id={doc.id} name={doc.title} /><div className="flex flex-wrap gap-1.5">{doc.tags.map((t) => <Badge key={t} className="font-mono">{t}</Badge>)}</div><p className="text-xs text-muted-foreground">Retrieved by agents {doc.usedBy} times in the last 30 days (sample).</p></DialogBody></SheetContent>}</Dialog>
       <Dialog open={adding} onOpenChange={setAdding}><DialogContent><DialogHeader><DialogTitle>Record a lesson</DialogTitle><DialogDescription>Agents will retrieve this before related work.</DialogDescription></DialogHeader>
         <form className="contents" onSubmit={(e) => { e.preventDefault(); if (!f.title.trim() || !f.summary.trim()) return; useStore.getState().addKnowledge({ title: f.title, type: f.type, summary: f.summary }); setAdding(false); setF({ title: '', type: KNOWLEDGE_TYPES[0], summary: '' }); toast('Recorded in the knowledge base') }}>
           <DialogBody className="space-y-3"><Field label="Title" htmlFor="k-title"><Input id="k-title" value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></Field><Field label="Category" htmlFor="k-type"><Select id="k-type" value={f.type} onChange={(v) => setF({ ...f, type: v })} options={KNOWLEDGE_TYPES.map((t) => ({ value: t, label: t }))} /></Field><Field label="What was learned" htmlFor="k-sum"><Textarea id="k-sum" value={f.summary} onChange={(e) => setF({ ...f, summary: e.target.value })} /></Field></DialogBody>

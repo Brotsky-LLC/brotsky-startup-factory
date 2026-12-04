@@ -113,7 +113,7 @@ interface Actions {
   reviewValidation: () => void
   updateRoutine: (id: string, p: Partial<Omit<Routine, 'id'>>) => void
   addRoutine: () => Promise<string | undefined>
-  setRoutineClient: (id: string, c: ClientId | null) => void
+  setRoutineClient: (id: string, c: ClientId | null, accountId?: string | null) => void
   setRoutineSetup: (id: string, v: boolean) => void
   setClientAccess: (id: ClientId, p: Partial<{ connected: boolean; write: boolean }>) => void
   updatePolicy: (id: string, p: Partial<Pick<Policy, 'enabled' | 'limit'>>) => void
@@ -173,7 +173,7 @@ const api = createStore<State>()((set, get) => {
 
   return {
     // Data (replaced by StoreProvider before first render)
-    businesses: [], entities: [], portfolioProjects: [], opportunities: [], weeklyArchive: [], approvals: [], policies: [], experiments: [], agents: [], routines: [], clients: [], domains: [],
+    businesses: [], entities: [], portfolioProjects: [], recordTags: {}, opportunities: [], weeklyArchive: [], approvals: [], policies: [], experiments: [], agents: [], routines: [], clients: [], clientAccounts: [], domains: [],
     playbooks: [], knowledge: [], integrations: [], mcpServers: [], activity: [], audit: [], auditLog: [], notes: [], remediations: [], runs: [], routineRuns: [],
     sharedCosts: [], templates: {}, history: {}, stageConfig: {}, relationships: [],
     pending: { businesses: [], entities: [], relationships: [], knowledge: [], sharedCosts: [] },
@@ -230,9 +230,8 @@ const api = createStore<State>()((set, get) => {
     updateAgent: (id, p) => { patch('agents', id, p); void act(A.updateAgentAction(id, p)) },
     updateRoutine: (id, p) => { patch('routines', id, p); void act(A.updateRoutineAction(id, p)) },
     addRoutine: async () => (await act(A.addRoutineAction()))?.data,
-    setRoutineClient: (id, c) => {
-      set((s) => ({ routineClient: { ...s.routineClient, [id]: c }, routineSetup: { ...s.routineSetup, [id]: false } }))
-      void act(A.setRoutineClientAction(id, c))
+    setRoutineClient: (id, c, accountId) => {
+      void act(A.setRoutineClientAction(id, c, accountId))
     },
     setRoutineSetup: (id, v) => {
       set((s) => ({ routineSetup: { ...s.routineSetup, [id]: v } }))

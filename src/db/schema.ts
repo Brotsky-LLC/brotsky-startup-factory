@@ -11,8 +11,8 @@
  * - audit_log is append-only (a trigger in the migrations rejects UPDATE and DELETE).
  */
 import { sql } from 'drizzle-orm'
-import { bigserial, boolean, check, doublePrecision, index, integer, jsonb, pgTable, real, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core'
-import type { Autonomy, Business, EntityKind, Health, ProjectStatus, ReviewClass, Stage } from '@/data/core'
+import { bigserial, boolean, check, doublePrecision, index, integer, jsonb, pgTable, primaryKey, real, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core'
+import type { Autonomy, Business, EntityKind, Health, ProjectStatus, ReviewClass, Stage, TagRecordKind } from '@/data/core'
 import type { Claim, CriterionKey, OppStatus, WeeklyRecord } from '@/data/opportunities'
 import type { Approval, ExpStatus, Integration, McpServer } from '@/data/misc'
 import type { Playbook, TaskDef } from '@/data/workflows'
@@ -144,6 +144,12 @@ export const portfolioProjects = pgTable('portfolio_projects', {
   uniqueIndex('portfolio_projects_business_name').on(p.businessId, sql`lower(${p.name})`),
   uniqueIndex('portfolio_projects_entity_name').on(p.entityId, sql`lower(${p.name})`),
 ])
+
+export const recordTags = pgTable('record_tags', {
+  recordKind: text().$type<TagRecordKind>().notNull(),
+  recordId: text().notNull(),
+  tags: jsonb().$type<string[]>().notNull(),
+}, (t) => [primaryKey({ columns: [t.recordKind, t.recordId] })])
 
 export type RelType = 'ownership' | 'infrastructure' | 'data' | 'marketing' | 'external'
 /** Edges on the ecosystem map. Created by the founder or by an AI client during setup. */
@@ -310,6 +316,7 @@ export const routines = pgTable('routines', {
   scope: text().notNull(),
   /** Null = adopted but not assigned to any client yet. It does not run until one is assigned. */
   clientId: text().$type<ClientId>(),
+  accountId: text(),
   /** True once the founder has created the scheduled task inside the AI client. */
   setupDone: boolean().notNull().default(false),
   /** Tools start_run hands out, the steps, what it writes and when it runs. */
@@ -338,10 +345,20 @@ export const aiClients = pgTable('ai_clients', {
   lastSeenAt: timestamp({ withTimezone: true }),
 })
 
+export const aiClientAccounts = pgTable('ai_client_accounts', {
+  id: text().primaryKey(),
+  clientId: text().$type<ClientId>().notNull().references(() => aiClients.id),
+  name: text().notNull(),
+  connected: boolean().notNull().default(true),
+  write: boolean().notNull().default(false),
+  createdAt: created(),
+}, (a) => [uniqueIndex('ai_client_accounts_client_name').on(a.clientId, sql`lower(${a.name})`)])
+
 /** Bearer tokens for the Factory MCP, one or more per AI client. Only a SHA-256 hash is stored. */
 export const mcpTokens = pgTable('mcp_tokens', {
   id: text().primaryKey(),
   clientId: text().$type<ClientId>().notNull(),
+  accountId: text().references(() => aiClientAccounts.id),
   hash: text().notNull().unique(),
   /** Last four characters, so the founder can tell tokens apart. */
   hint: text().notNull(),
@@ -464,6 +481,7 @@ export const auditLog = pgTable('audit_log', {
   time: text().notNull(),
   /** 'founder', 'system', or an AI client id. */
   actor: text().notNull(),
+  accountId: text(),
   kind: text().$type<'decision' | 'tool_call'>().notNull(),
   text: text().notNull(),
   tool: text(),
@@ -526,6 +544,7 @@ export const routineRuns = pgTable('routine_runs', {
   id: text().primaryKey(),
   routineId: text().notNull(),
   clientId: text().notNull(),
+  accountId: text(),
   autonomy: integer().$type<Autonomy>().notNull(),
   allowedTools: jsonb().$type<string[]>().notNull(),
   status: text().$type<'running' | 'finished' | 'stopped'>().notNull(),

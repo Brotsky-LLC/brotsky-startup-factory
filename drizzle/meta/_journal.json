@@ -64,6 +64,13 @@
       "when": 1796343759289,
       "tag": "0008_portfolio_projects",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796344290599,
+      "tag": "0009_record_tags_and_ai_accounts",
+      "breakpoints": true
     }
   ]
 }
