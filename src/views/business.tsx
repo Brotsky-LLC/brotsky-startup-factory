@@ -9,15 +9,15 @@ import { RecordTags, TagFilter } from '@/components/record-tags'
 import { Badge, type BadgeVariant } from '@/components/kit/badge'
 import { Button, buttonVariants } from '@/components/kit/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/kit/card'
-import { Dialog, DialogBody, DialogDescription, DialogFooter, DialogHeader, DialogTitle, SheetContent } from '@/components/kit/dialog'
+import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger, SheetContent } from '@/components/kit/dialog'
 import { Field, Input, Textarea } from '@/components/kit/input'
 import { Progress } from '@/components/kit/progress'
 import { Select } from '@/components/kit/select'
 import { Switch } from '@/components/kit/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/kit/tabs'
 import { Table, TBody, TD, TH, THead, TR } from '@/components/kit/table'
-import { AUTONOMY, PROJECT_STATUSES, STAGES, type Business, type ProjectStatus, type ProjectSubject, type ReviewClass } from '@/data/core'
-import { savePortfolioProjectAction } from '@/app/actions'
+import { AUTONOMY, PROJECT_STATUSES, REVIEW_DAY_MAX, STAGES, reviewMilestoneDays, type Business, type ProjectStatus, type ProjectSubject, type ReviewClass } from '@/data/core'
+import { savePortfolioProjectAction, saveReviewMilestoneDaysAction } from '@/app/actions'
 import type { EntityRow, Snapshot } from '@/server/snapshot'
 import type { Agent } from '@/data/agents'
 import { bizCost, isCommercial, knownSum, simCustomers, simMrr } from '@/lib/metrics'
@@ -41,11 +41,47 @@ const milestoneStatus = (b: Business, day: number, demo: boolean): 'met' | 'unve
   return day <= 7 ? 'met' : 'unverified'
 }
 
+function ReviewScheduleEditor({ days, business }: { days: number[]; business?: Business }) {
+  const call = useStore((s) => s.call)
+  const [open, setOpen] = React.useState(false)
+  const [draft, setDraft] = React.useState<string[]>([])
+  const [saving, startSaving] = React.useTransition()
+  const title = business ? `Review schedule for ${business.name}` : 'Portfolio review schedule'
+  const save = (value: number[] | null) => startSaving(async () => {
+    const result = await call(saveReviewMilestoneDaysAction(business?.id ?? null, value))
+    if (result?.ok) setOpen(false)
+  })
+  return <Dialog open={open} onOpenChange={(next) => {
+    if (saving) return
+    if (next) setDraft(days.map(String))
+    setOpen(next)
+  }}>
+    <DialogTrigger asChild><Button variant="outline" size="xs">Edit schedule</Button></DialogTrigger>
+    <DialogContent hideClose={saving}>
+      <form onSubmit={(event) => { event.preventDefault(); save(draft.map(Number)) }}>
+        <DialogHeader><DialogTitle>{title}</DialogTitle><DialogDescription>Set the target day for each milestone, measured from launch.</DialogDescription></DialogHeader>
+        <DialogBody className="space-y-2">
+          {REVIEW_MILESTONES.map((milestone, index) => <Field key={milestone.label} label={milestone.label}>
+            <Input required type="number" min={1} max={REVIEW_DAY_MAX} step={1} value={draft[index] ?? ''} disabled={saving}
+              onChange={(event) => setDraft((current) => current.map((day, i) => i === index ? event.target.value : day))} />
+          </Field>)}
+        </DialogBody>
+        <DialogFooter>
+          {business?.reviewMilestoneDays && <Button type="button" variant="ghost" disabled={saving} onClick={() => save(null)}>Use portfolio defaults</Button>}
+          {!business && <Button type="button" variant="ghost" disabled={saving} onClick={() => save(null)}>Restore standard days</Button>}
+          <Button type="button" variant="outline" disabled={saving} onClick={() => setOpen(false)}>Cancel</Button>
+          <Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save schedule'}</Button>
+        </DialogFooter>
+      </form>
+    </DialogContent>
+  </Dialog>
+}
+
 export function Businesses() {
   const { businesses, updateBiz, nav, toast, settings, recordTags } = useStore()
   const demo = useDemo()
   const others = demo ? OTHER_ENTITIES.filter((e) => ['consulting', 'harborline', 'shiftwatch', 'founder-blog'].includes(e.id)) : OTHER_ENTITIES
-  const [days, setDays] = React.useState(REVIEW_MILESTONES.map((m) => m.day))
+  const days = reviewMilestoneDays(settings.reviewMilestoneDays)
   const [tag, setTag] = React.useState('')
   const visibleOthers = tag ? others.filter((e) => recordTags[`external:${e.id}`]?.includes(tag)) : others
   const businessTags = [...businesses.flatMap((b) => recordTags[`business:${b.id}`] ?? []), ...others.flatMap((e) => recordTags[`external:${e.id}`] ?? [])]
@@ -74,14 +110,21 @@ export function Businesses() {
             {(Object.keys(CLASS_INFO) as ReviewClass[]).map((c) => <div key={c} className="bg-card p-3.5"><div className="flex items-center justify-between"><Badge variant={CLASS_INFO[c].variant}>{c}</Badge><span className="num text-lg font-semibold">{businesses.filter((b) => b.reviewClass === c).length}</span></div><p className="mt-1.5 text-xs leading-snug text-muted-foreground">{CLASS_INFO[c].desc}</p></div>)}
           </div>
           <Card>
-            <CardHeader><CardTitle>Review milestones</CardTitle><span className="text-[11.5px] text-muted-foreground">Default days are editable here. Each business can override them in its Settings tab.</span></CardHeader>
+            <CardHeader className="flex-wrap"><CardTitle>Review milestones</CardTitle><span className="text-[11.5px] text-muted-foreground">Portfolio defaults. Set a business override in its Settings tab.</span><ReviewScheduleEditor days={days} /></CardHeader>
             <div className="scroll-thin overflow-x-auto"><table className="w-full min-w-[900px] border-collapse text-[12.5px]">
               <thead><tr><th className="label-caps border-b border-border bg-subtle px-3 py-2 text-left">Business</th>
-                {REVIEW_MILESTONES.map((m, i) => <th key={m.label} className="border-b border-l border-border bg-subtle px-2.5 py-2 text-left align-top font-normal"><div className="flex items-center gap-1.5"><span className="label-caps">Day</span><Input id={`ms-${i}`} aria-label={`Day for ${m.label}`} type="number" min={1} className="h-6 w-14 px-1.5 text-xs" value={days[i]} onChange={(e) => setDays((d) => d.map((x, j) => (j === i ? Number(e.target.value) : x)))} /></div><div className="mt-1 text-xs font-medium">{m.label}</div><div className="text-[11px] leading-snug text-muted-foreground">{m.detail}</div></th>)}
+                {REVIEW_MILESTONES.map((m, i) => <th key={m.label} className="border-b border-l border-border bg-subtle px-2.5 py-2 text-left align-top font-normal"><div className="label-caps">Day {days[i]}</div><div className="mt-1 text-xs font-medium">{m.label}</div><div className="text-[11px] leading-snug text-muted-foreground">{m.detail}</div></th>)}
                 <th className="label-caps border-b border-l border-border bg-subtle px-3 py-2 text-left">Category</th></tr></thead>
               <tbody>{businesses.length === 0 && <tr><td colSpan={REVIEW_MILESTONES.length + 2} className="p-3.5"><Empty title="Nothing to review yet">Each accepted business gets a row with its milestones.</Empty></td></tr>}{businesses.map((b) => (
                 <tr key={b.id} className="border-b border-border last:border-0"><td className="px-3 py-2"><BizName id={b.id} className="font-medium" /></td>
-                  {REVIEW_MILESTONES.map((m) => { const s = milestoneStatus(b, m.day, demo); return <td key={m.day} className="border-l border-border px-2.5 py-2">{s === 'met' ? <span className="flex items-center gap-1.5 text-success"><Check className="size-3.5" />Met</span> : s === 'unverified' ? <BasisBadge basis="unknown" /> : s === 'na' ? <span className="text-xs text-muted-foreground">Measured by savings</span> : <span className="flex items-center gap-1.5 text-muted-foreground"><CircleDashed className="size-3.5" />Open</span>}</td> })}
+                  {REVIEW_MILESTONES.map((m, i) => {
+                    const status = milestoneStatus(b, m.day, demo)
+                    const override = b.reviewMilestoneDays?.[i]
+                    return <td key={m.day} className="border-l border-border px-2.5 py-2">
+                      {status === 'met' ? <span className="flex items-center gap-1.5 text-success"><Check className="size-3.5" />Met</span> : status === 'unverified' ? <BasisBadge basis="unknown" /> : status === 'na' ? <span className="text-xs text-muted-foreground">Measured by savings</span> : <span className="flex items-center gap-1.5 text-muted-foreground"><CircleDashed className="size-3.5" />Open</span>}
+                      {override != null && override !== days[i] && <span className="text-xs text-muted-foreground">Day {override} override</span>}
+                    </td>
+                  })}
                   <td className="border-l border-border px-3 py-2"><Select ariaLabel={`Category for ${b.name}`} className="h-7 w-32 text-xs" value={b.reviewClass} onChange={(v) => { updateBiz(b.id, { reviewClass: v }); toast(`${b.name} classified as ${v}`) }} options={(Object.keys(CLASS_INFO) as ReviewClass[]).map((c) => ({ value: c, label: c }))} /></td></tr>))}</tbody>
             </table></div>
           </Card>
@@ -287,17 +330,17 @@ function ExternalWorkspace({ entity }: { entity: EntityRow }) {
 const WS_TABS = ['Overview', 'Projects', 'Strategy', 'Product', 'Engineering', 'Marketing', 'Sales', 'Customers', 'Growth', 'Finances', 'AI Agents', 'Playbooks', 'Integrations', 'Knowledge', 'Activity', 'Settings']
 
 export function BusinessWorkspace() {
-  const { route, businesses, entities, nav, moveStage, updateBiz, experiments, agents, updateAgent, playbooks, executePlaybook, runs, knowledge, scenario, toast, set, requestSunset } = useStore()
+  const { route, businesses, entities, nav, moveStage, updateBiz, experiments, agents, updateAgent, playbooks, executePlaybook, runs, knowledge, scenario, toast, set, requestSunset, settings } = useStore()
   const demo = useDemo()
   const b = businesses.find((x) => x.id === route.bizId)
   const [tab, setTab] = React.useState('Overview')
   const [target, setTarget] = React.useState(1000)
-  const [msDays, setMsDays] = React.useState(REVIEW_MILESTONES.map((m) => m.day))
   if (!b) {
     const entity = entities.find((e) => e.id === route.bizId && e.kind === 'external')
     if (entity) return <ExternalWorkspace entity={entity} />
     return <Empty title="Business not found"><Button variant="outline" size="sm" onClick={() => nav('businesses')}>Back to Businesses</Button></Empty>
   }
+  const milestoneDays = reviewMilestoneDays(settings.reviewMilestoneDays, b.reviewMilestoneDays)
   const exps = experiments.filter((e) => e.biz === b.id)
   const openExps = exps.filter((e) => e.status !== 'Completed' && e.status !== 'Proposed').length
   const assigned = agents.filter((a) => a.businesses === 'all' || a.businesses.includes(b.id) || b.agentIds.includes(a.id))
@@ -345,7 +388,7 @@ export function BusinessWorkspace() {
             <div className="space-y-4">
               <AIBrief title={demo ? `Business manager briefing · ${b.name}` : `Summary from recorded data · ${b.name}`}>{managerBrief(b, openExps, demo).map((p, i) => <p key={i}>{p}</p>)}</AIBrief>
               <Card><CardHeader><CardTitle>Review milestones</CardTitle><span className="text-[11.5px] text-muted-foreground">{b.kind === 'internal' ? 'Internal infrastructure is reviewed on savings' : 'Days since launch'}</span></CardHeader>
-                <CardContent><div className="grid grid-cols-3 gap-2 lg:grid-cols-6">{REVIEW_MILESTONES.map((m) => { const s = milestoneStatus(b, m.day, demo); return <div key={m.day} className={cn('rounded-md border p-2', s === 'met' ? 'border-success/40' : s === 'unverified' ? 'border-dashed border-border-strong' : 'border-border')}><div className="label-caps">Day {m.day}</div><div className="mt-0.5 text-xs font-medium leading-snug">{m.label}</div><div className="mt-1 text-[11px]">{s === 'met' ? <span className="text-success">Met</span> : s === 'unverified' ? <span className="text-muted-foreground">Unverified</span> : s === 'na' ? <span className="text-muted-foreground">n/a</span> : <span className="text-muted-foreground">Open</span>}</div></div> })}</div></CardContent></Card>
+                <CardContent><div className="grid grid-cols-3 gap-2 lg:grid-cols-6">{REVIEW_MILESTONES.map((m, i) => { const s = milestoneStatus(b, m.day, demo); return <div key={m.day} className={cn('rounded-md border p-2', s === 'met' ? 'border-success/40' : s === 'unverified' ? 'border-dashed border-border-strong' : 'border-border')}><div className="label-caps">Day {milestoneDays[i]}</div><div className="mt-0.5 text-xs font-medium leading-snug">{m.label}</div><div className="mt-1 text-[11px]">{s === 'met' ? <span className="text-success">Met</span> : s === 'unverified' ? <span className="text-muted-foreground">Unverified</span> : s === 'na' ? <span className="text-muted-foreground">n/a</span> : <span className="text-muted-foreground">Open</span>}</div></div> })}</div></CardContent></Card>
               <Card><CardHeader><CardTitle>Recent activity</CardTitle><Button variant="ghost" size="xs" onClick={() => setTab('Activity')}>All activity<ArrowRight /></Button></CardHeader><ActivityFeed bizId={b.id} limit={5} /></Card>
             </div>
             <div className="space-y-4">
@@ -429,7 +472,13 @@ export function BusinessWorkspace() {
               <div className="flex items-center gap-2"><span className="w-44 text-muted-foreground">Autonomy level</span><AutonomyPicker value={b.autonomy} onChange={(v) => updateBiz(b.id, { autonomy: v })} max={b.kind === 'proposed' ? 2 : 4} /></div>
               <p className="text-xs text-muted-foreground">{AUTONOMY[b.autonomy].label}. {AUTONOMY[b.autonomy].desc}</p>
             </CardContent></Card>
-            <Card><CardHeader><CardTitle>Review milestones for {b.name}</CardTitle></CardHeader><CardContent className="space-y-1.5">{REVIEW_MILESTONES.map((m, i) => <div key={m.label} className="flex items-center gap-2 text-[12.5px]"><span className="text-muted-foreground">Day</span><Input id={`wsms-${i}`} aria-label={`Day for ${m.label}`} type="number" min={1} className="h-7 w-16" value={msDays[i]} onChange={(e) => setMsDays((d) => d.map((x, j) => (j === i ? Number(e.target.value) : x)))} /><span>{m.label}</span></div>)}</CardContent></Card>
+            <Card>
+              <CardHeader><CardTitle>Review milestones for {b.name}</CardTitle><ReviewScheduleEditor days={milestoneDays} business={b} /></CardHeader>
+              <CardContent className="space-y-2">
+                <p className="text-xs text-muted-foreground">{b.reviewMilestoneDays ? 'Using a business-specific review schedule.' : 'Using the portfolio review schedule.'}</p>
+                <dl className="space-y-1">{REVIEW_MILESTONES.map((m, i) => <div key={m.label} className="flex items-center justify-between gap-3 text-[12.5px]"><dt>{m.label}</dt><dd className="num whitespace-nowrap text-muted-foreground">Day {milestoneDays[i]}</dd></div>)}</dl>
+              </CardContent>
+            </Card>
             <Card className="lg:col-span-2"><CardHeader><CardTitle>Lifecycle controls</CardTitle></CardHeader><CardContent className="flex flex-wrap items-center gap-2">
               <Button variant="outline" size="sm" onClick={() => moveStage(b.id, b.stage === 'Paused' ? 'Launched' : 'Paused')}>{b.stage === 'Paused' ? <><Play />Resume business</> : <><Pause />Pause business</>}</Button>
               <Button variant="destructive-outline" size="sm" onClick={() => { requestSunset(b.id); set({ focusApprovalId: `ap-sunset-${b.id}` }); nav('approvals') }}><X />Request sunset</Button>

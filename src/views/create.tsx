@@ -14,7 +14,7 @@ import { Progress } from '@/components/kit/progress'
 import { Select } from '@/components/kit/select'
 import { Table, TBody, TD, TH, THead, TR } from '@/components/kit/table'
 import { Tooltip } from '@/components/kit/tooltip'
-import { STAGES, STAGE_PHASE, type Business, type Stage } from '@/data/core'
+import { STAGES, STAGE_PHASE, reviewMilestoneDays, type Business, type Stage } from '@/data/core'
 import { CRITERIA, weighted, type Claim, type Opportunity } from '@/data/opportunities'
 import { bizCost } from '@/lib/metrics'
 import { cn, usd } from '@/lib/utils'
@@ -405,7 +405,7 @@ export function StartupPipeline() {
         <div className="grid gap-4 lg:grid-cols-3">
           {([['Now', 'This week'], ['Next', 'Within 30 days'], ['Later', 'Within 90 days']] as const).map(([h, sub], col) => (
             <Card key={h}><CardHeader><CardTitle>{h}</CardTitle><span className="text-[11.5px] text-muted-foreground">{sub}</span></CardHeader>
-              <div>{businesses.map((b) => { const text = col === 0 ? b.nextAction || 'No next action recorded' : col === 1 ? (b.kind === 'internal' ? 'Monthly review measured by hours saved' : b.kind === 'proposed' ? 'Go or no-go after validation' : `Review milestone: ${REVIEW_MILESTONES[2].label.toLowerCase()} verified?`) : b.kind === 'internal' ? 'Adopt in every new frontend' : b.kind === 'proposed' ? 'If launched: day-30 paying customer review' : 'Decide category: Growth, Maintain, Experiment or Sunset'; return (
+              <div>{businesses.map((b) => { const text = col === 0 ? b.nextAction || 'No next action recorded' : col === 1 ? (b.kind === 'internal' ? 'Monthly review measured by hours saved' : b.kind === 'proposed' ? 'Go or no-go after validation' : `Review milestone: ${REVIEW_MILESTONES[2].label.toLowerCase()} verified?`) : b.kind === 'internal' ? 'Adopt in every new frontend' : b.kind === 'proposed' ? `If launched: day ${reviewMilestoneDays(settings.reviewMilestoneDays, b.reviewMilestoneDays)[2]} paying customer review` : 'Decide category: Growth, Maintain, Experiment or Sunset'; return (
                 <div key={b.id} className="flex items-start gap-2.5 border-b border-border px-3.5 py-2.5 last:border-0"><BizMark biz={b} size={20} /><div className="min-w-0 text-[12.5px]"><div className="font-medium">{b.name}</div><div className="text-xs text-muted-foreground">{text}</div></div></div>) })}</div>
             </Card>))}
         </div>
