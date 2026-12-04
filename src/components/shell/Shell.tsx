@@ -1,6 +1,6 @@
 'use client'
 import * as React from 'react'
-import { Bell, Check, ChevronDown, ChevronsLeft, ChevronsRight, FlaskConical, Menu, Moon, OctagonX, Play, RotateCcw, Search, Send, Sparkles, Sun, X, ArrowRight, Info } from 'lucide-react'
+import { Bell, Check, ChevronDown, ChevronsLeft, ChevronsRight, FlaskConical, Menu, Moon, OctagonX, Play, RotateCcw, Search, Send, ShieldCheck, Sparkles, Sun, X, ArrowRight, Info } from 'lucide-react'
 import { NAV, ALL_NAV, pageLabel } from './nav'
 import { BizMark, LogoFull, LogoMark, Segmented, StatusDot } from '@/components/common'
 import { Button } from '@/components/kit/button'
@@ -18,7 +18,7 @@ import { Account } from './Account'
 const initialsOf = (name: string) => (name.match(/[A-Za-z0-9]+/g) ?? ['?']).slice(0, 2).map((w) => w[0]).join('').toUpperCase()
 
 export function Sidebar({ mobile }: { mobile?: boolean }) {
-  const { route, nav, collapsed: c0, set, approvals, runs, settings, auth } = useStore()
+  const { route, nav, collapsed: c0, set, approvals, runs, settings, auth, role } = useStore()
   const founder = settings.founderName ?? 'Founder'
   const collapsed = c0 && !mobile
   const pending = approvals.filter((a) => a.status === 'pending').length
@@ -51,6 +51,13 @@ export function Sidebar({ mobile }: { mobile?: boolean }) {
           </div>
         ))}
       </nav>
+      {role === 'admin' && (
+        <div className={cn('shrink-0 border-t border-border px-2 py-1.5', collapsed && 'flex justify-center')}>
+          {collapsed
+            ? <Tooltip content="Admin" side="right"><Button variant="ghost" size="icon-sm" onClick={() => nav('admin')} aria-label="Admin" aria-current={route.page === 'admin' ? 'page' : undefined}><ShieldCheck /></Button></Tooltip>
+            : <button onClick={() => nav('admin')} aria-current={route.page === 'admin' ? 'page' : undefined} className={cn('flex h-[30px] w-full items-center gap-2 rounded-md px-2 text-[12.5px] transition-colors', route.page === 'admin' ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground')}><ShieldCheck className={cn('size-[15px] shrink-0', route.page === 'admin' && 'text-primary')} />Admin</button>}
+        </div>
+      )}
       <div className={cn('shrink-0 border-t border-border p-2', collapsed && 'flex justify-center')}>
         {collapsed ? (
           <Tooltip content="Expand sidebar" side="right"><Button variant="ghost" size="icon-sm" onClick={() => set({ collapsed: false })} aria-label="Expand sidebar"><ChevronsRight /></Button></Tooltip>
