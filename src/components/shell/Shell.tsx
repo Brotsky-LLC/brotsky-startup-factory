@@ -119,23 +119,18 @@ export function Topbar() {
         {demo && <Tooltip content="Actuals show only what a connected source can verify. The simulated scenario adds a labeled six-month base case.">
           <div className="hidden lg:block"><Segmented ariaLabel="Data scenario" value={scenario} onChange={(v) => set({ scenario: v })} options={[{ value: 'actual', label: 'Actuals' }, { value: 'sim', label: <><FlaskConical />Simulated scenario</> }]} /></div>
         </Tooltip>}
-        <Popover>
-          <PopoverTrigger asChild><button className={cn('items-center gap-1 rounded-full border border-dashed px-2 py-1 font-mono text-[10px] uppercase tracking-wider hover:text-foreground', demo ? 'inline-flex border-sim/60 bg-sim-soft text-foreground' : 'hidden border-border-strong text-muted-foreground xl:inline-flex')}><Info className="size-3" />{demo ? 'Demo data' : 'Live data'}</button></PopoverTrigger>
+        {demo && <Popover>
+          <PopoverTrigger asChild><button className="inline-flex items-center gap-1 rounded-full border border-dashed border-sim/60 bg-sim-soft px-2 py-1 font-mono text-[10px] uppercase tracking-wider text-foreground hover:text-foreground"><Info className="size-3" />Demo data</button></PopoverTrigger>
           <PopoverContent className="w-96 p-3.5 text-[12.5px] leading-relaxed">
             <p className="mb-2 font-semibold">How to read the numbers</p>
-            {!demo ? <ul className="space-y-1.5 text-muted-foreground">
-              <li><b className="text-foreground">Everything here was entered by you or created by your AI clients</b> and accepted by you. Each record shows where it came from.</li>
-              <li><b className="text-foreground">Revenue and paying customers</b> show as Unverified until a billing source is connected. No AI client can write them.</li>
-              <li><b className="text-foreground">Missing values</b> show as “—” or “Not recorded”, never as zero.</li>
-              <li><b className="text-foreground">Integrations are read-only.</b> The Integrations page reads provider status on the server; nothing here buys, posts, emails or changes a provider.</li>
-            </ul> : <ul className="space-y-1.5 text-muted-foreground">
+            <ul className="space-y-1.5 text-muted-foreground">
               <li><b className="text-foreground">Revenue and paying customers</b> for existing businesses show as unverified. No billing source is connected and none are invented.</li>
               <li><b className="text-foreground">Costs, traffic, engineering figures, stage placements and agent stats</b> are demo data loaded by <code>npm run db:seed:demo</code>. Run <code>npm run db:reset</code> to start empty.</li>
               <li><b className="text-foreground">Simulated</b> values use a purple label and hatch. They appear only in the simulated scenario and the Leakwatch walkthrough.</li>
               <li><b className="text-foreground">Integrations are simulated.</b> Research citations are placeholders. No live research, purchases, posts, emails or external actions happen here.</li>
-            </ul>}
+            </ul>
           </PopoverContent>
-        </Popover>
+        </Popover>}
         {demo && !simOpen && <Tooltip content="Show the Leakwatch walkthrough"><Button variant="outline" size="icon-sm" onClick={() => set({ simOpen: true })} aria-label="Show simulation"><Play /></Button></Tooltip>}
         <Popover onOpenChange={(o) => { if (!o && unread > 0) markNotesRead() }}>
           <PopoverTrigger asChild>
