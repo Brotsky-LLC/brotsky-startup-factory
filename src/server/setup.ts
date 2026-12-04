@@ -12,7 +12,7 @@ import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import * as s from '@/db/schema'
 import { STAGES, type Autonomy, type EntityKind, type Stage } from '@/data/core'
 import type { ClientId } from '@/data/control'
-import { audit, bump, logActivity, notify, uid, type Result, type Tx } from './engine'
+import { audit, bump, logActivity, notify, quiet, uid, type Result, type Tx } from './engine'
 
 const ok = <T,>(toasts: Result['toasts'] = [], data?: T): Result<T> => ({ ok: true, toasts, data })
 const fail = (text: string): Result<never> => ({ ok: false, toasts: [{ text, tone: 'warning' }] })
@@ -124,6 +124,8 @@ export async function revokeToken(t: Tx, id: string): Promise<Result> {
 
 /** Resolves a bearer token to its client. Used by the MCP route. Records when it was last used. */
 export async function clientForToken(t: Tx, token: string) {
+  // Recording the call is not a change worth a page refresh on every call; the throttled bump below is.
+  await quiet(t)
   const [row] = await t.select().from(s.mcpTokens).where(and(eq(s.mcpTokens.hash, hashToken(token)), isNull(s.mcpTokens.revokedAt)))
   if (!row) return null
   const [client] = await t.select().from(s.aiClients).where(eq(s.aiClients.id, row.clientId))

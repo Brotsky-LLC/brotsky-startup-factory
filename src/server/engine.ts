@@ -53,6 +53,14 @@ async function clock(t: Tx) {
 }
 const hhmm = async (t: Tx) => (await clock(t)).slice(0, 5)
 
+/**
+ * Keeps this transaction's writes from moving settings.version through the change-feed trigger
+ * (drizzle/0013). For bookkeeping that open pages already learn about another way.
+ */
+export async function quiet(t: Tx) {
+  await t.execute(sql`select set_config('bsf.quiet', 'on', true)`)
+}
+
 export async function bump(t: Tx) {
   await t.update(s.settings).set({ version: sql`${s.settings.version} + 1`, updatedAt: new Date() }).where(eq(s.settings.id, 1))
 }
@@ -168,6 +176,8 @@ async function onRunDone(t: Tx, run: RunRow) {
  * Skips runs stepped less than `minGapMs` ago so several open tabs do not speed the simulation up.
  */
 export async function tick(t: Tx, minGapMs = 600) {
+  // Run steps reach open pages through the tick response; only finished work bumps (below).
+  await quiet(t)
   const st = await settingsRow(t)
   let changed = false
   if (!st.emergencyStop) {

@@ -3,10 +3,11 @@ import { cookies, headers } from 'next/headers'
 import { loadSnapshot } from '@/server/snapshot'
 import { tunnelUrl } from '@/server/tunnel'
 import { authMode } from '@/lib/auth-mode'
+import { realtimeConfig } from '@/server/realtime'
 
-/** Snapshot, UI preferences and the MCP URL, shared by the app shell and onboarding layouts. */
+/** Snapshot, UI preferences, the MCP URL and the live-update subscription, shared by the app shell and onboarding layouts. */
 export async function loadShellProps() {
-  const [snapshot, jar, h, tunnel] = await Promise.all([loadSnapshot(), cookies(), headers(), tunnelUrl()])
+  const [snapshot, jar, h, tunnel, realtime] = await Promise.all([loadSnapshot(), cookies(), headers(), tunnelUrl(), realtimeConfig()])
   const theme = jar.get('bsf-theme')?.value
   const demo = snapshot.settings.mode === 'demo'
   const prefs = {
@@ -20,5 +21,5 @@ export async function loadShellProps() {
   const mcpUrl = `${proto}://${host}/api/mcp`
   // The public address: this page's own when it was opened over HTTPS from outside, else a running tunnel's.
   const publicMcpUrl = proto === 'https' && !/^(localhost|127\.|\[::1\])/.test(host) ? mcpUrl : tunnel ? `${tunnel}/api/mcp` : null
-  return { snapshot, prefs, mcpUrl, publicMcpUrl, auth: authMode() === 'clerk' }
+  return { snapshot, prefs, mcpUrl, publicMcpUrl, auth: authMode() === 'clerk', realtime }
 }
