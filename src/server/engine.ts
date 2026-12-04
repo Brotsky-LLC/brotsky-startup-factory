@@ -14,7 +14,7 @@ import { db, type Tx } from '@/db'
 export type { Tx }
 import * as s from '@/db/schema'
 import type { RunLog, RunTaskState } from '@/db/schema'
-import { PROJECT_STATUSES, STAGES, STAGE_PHASE, type Business, type ProjectSubject, type Stage } from '@/data/core'
+import { PROJECT_STATUSES, STAGES, STAGE_PHASE, TAG_RECORD_KINDS, type Business, type ProjectSubject, type Stage, type TagRecordKind } from '@/data/core'
 import type { OppStatus } from '@/data/opportunities'
 import { EXPERIMENT_STAGES, requestedMonthlyBudget, type Approval, type Experiment, type Policy, type KnowledgeDoc } from '@/data/misc'
 import type { Playbook, TaskDef } from '@/data/workflows'
@@ -60,7 +60,7 @@ export async function logActivity(t: Tx, a: { agentId: string; biz: string; text
   await t.insert(s.activity).values({ id: uid('a'), time: await hhmm(t), simulated: false, ...a })
 }
 
-export async function audit(t: Tx, e: { actor: string; kind: 'decision' | 'tool_call'; text: string; tool?: string; runId?: string | null; routineId?: string | null; args?: Record<string, unknown>; outcome?: 'allowed' | 'refused' | 'recorded'; reason?: string | null }) {
+export async function audit(t: Tx, e: { actor: string; accountId?: string | null; kind: 'decision' | 'tool_call'; text: string; tool?: string; runId?: string | null; routineId?: string | null; args?: Record<string, unknown>; outcome?: 'allowed' | 'refused' | 'recorded'; reason?: string | null }) {
   await t.insert(s.auditLog).values({ time: await hhmm(t), outcome: 'recorded', userId: currentUserId(), ...e })
 }
 
@@ -498,22 +498,72 @@ export async function savePortfolioProject(t: Tx, subject: ProjectSubject, proje
   return ok([{ text: projectId ? 'Project updated.' : 'Project added.', tone: 'success' }])
 }
 
-export async function setRoutineClient(t: Tx, id: string, clientId: ClientId | null): Promise<Result> {
+const tagInput = z.array(z.string().trim().min(1).max(40).regex(/^[^,\p{C}]+$/u)).max(20)
+
+export async function setRecordTags(t: Tx, kind: TagRecordKind, id: string, input: string[]): Promise<Result> {
+  const parsed = tagInput.safeParse(input)
+  if (!parsed.success) return fail('Use up to 20 tags with 1–40 characters per tag.')
+  if (!TAG_RECORD_KINDS.includes(kind) || typeof id !== 'string') return fail('That record is unavailable.')
+  const records = { business: s.businesses, external: s.entities, project: s.portfolioProjects, knowledge: s.knowledge } as const
+  const record = records[kind]
+  const [found] = await t.select({ id: record.id }).from(record).where(and(
+    eq(record.id, id),
+    kind === 'project' ? undefined : eq(records[kind].review, 'accepted'),
+    kind === 'external' ? eq(s.entities.kind, 'external') : undefined,
+  )).for('update')
+  if (!found) return fail('That record is unavailable.')
+
+  const tags = [...new Set(parsed.data.map((tag) => tag.normalize('NFC').replace(/\s+/g, ' ').toLowerCase()))].sort()
+  const key = and(eq(s.recordTags.recordKind, kind), eq(s.recordTags.recordId, id))
+  if (tags.length) await t.insert(s.recordTags).values({ recordKind: kind, recordId: id, tags }).onConflictDoUpdate({ target: [s.recordTags.recordKind, s.recordTags.recordId], set: { tags } })
+  else await t.delete(s.recordTags).where(key)
+  await audit(t, { actor: 'founder', kind: 'decision', text: `Founder updated tags for ${kind} ${id}` })
+  await bump(t)
+  return ok([{ text: 'Tags saved.', tone: 'success' }])
+}
+
+export async function addClientAccount(t: Tx, clientId: ClientId, name: string): Promise<Result> {
+  const parsed = z.string().trim().min(2).max(60).safeParse(name)
+  if (!parsed.success) return fail('Enter an account label with 2–60 characters.')
+  const [client] = await t.select({ name: s.aiClients.name }).from(s.aiClients).where(eq(s.aiClients.id, clientId))
+  if (!client) return fail('Unknown AI client.')
+  const label = parsed.data.replace(/\s+/g, ' ')
+  const [created] = await t.insert(s.aiClientAccounts).values({ id: crypto.randomUUID(), clientId, name: label }).onConflictDoNothing().returning({ id: s.aiClientAccounts.id })
+  if (!created) return fail('An account with that label already exists for this client.')
+  await audit(t, { actor: 'founder', kind: 'decision', text: `Founder added the ${client.name} account “${label}”` })
+  await bump(t)
+  return ok([{ text: 'Account added. Create a token to connect it.', tone: 'success' }])
+}
+
+export async function setAccountAccess(t: Tx, id: string, input: Partial<{ connected: boolean; write: boolean }>): Promise<Result> {
+  const parsed = z.object({ connected: z.boolean().optional(), write: z.boolean().optional() }).strict().safeParse(input)
+  if (!parsed.success || !Object.keys(parsed.data).length) return fail('Choose an account permission to update.')
+  const [account] = await t.update(s.aiClientAccounts).set(parsed.data).where(eq(s.aiClientAccounts.id, id)).returning({ name: s.aiClientAccounts.name })
+  if (!account) return fail('That account is unavailable.')
+  await audit(t, { actor: 'founder', kind: 'decision', text: `Founder updated access for “${account.name}”: ${JSON.stringify(parsed.data)}` })
+  await bump(t)
+  return ok()
+}
+
+export async function setRoutineClient(t: Tx, id: string, clientId: ClientId | null, accountId: string | null = null): Promise<Result> {
   const [r] = await t.select().from(s.routines).where(eq(s.routines.id, id))
   if (!r) return { ok: false, toasts: [] }
   if (clientId === null) {
-    await t.update(s.routines).set({ clientId: null, setupDone: false }).where(eq(s.routines.id, id))
+    await t.update(s.routines).set({ clientId: null, accountId: null, setupDone: false }).where(eq(s.routines.id, id))
     await audit(t, { actor: 'founder', kind: 'decision', text: `Founder unassigned routine “${r.name}”` })
     await bump(t)
     return ok([{ text: 'Unassigned. It will not run until you pick a client.', tone: 'info' }])
   }
   const [c] = await t.select().from(s.aiClients).where(eq(s.aiClients.id, clientId))
   if (!c) return { ok: false, toasts: [] }
-  if (!canSchedule(clientId)) return { ok: false, toasts: [{ text: `${c.name} cannot run scheduled work, as far as its docs confirm. Use it on demand instead.`, tone: 'danger' }] }
-  await t.update(s.routines).set({ clientId, setupDone: false }).where(eq(s.routines.id, id))
-  await audit(t, { actor: 'founder', kind: 'decision', text: `Founder reassigned routine “${r.name}” to ${c.name}` })
+  const [account] = accountId ? await t.select().from(s.aiClientAccounts).where(and(eq(s.aiClientAccounts.id, accountId), eq(s.aiClientAccounts.clientId, clientId))) : []
+  if (accountId && !account) return fail('That account is unavailable for this AI client.')
+  if (!canSchedule(clientId) && !account) return fail(`${c.name} runs on demand. Select a named account to use it for this routine.`)
+  await t.update(s.routines).set({ clientId, accountId, setupDone: false }).where(eq(s.routines.id, id))
+  const connection = account ? `${c.name} · ${account.name}` : c.name
+  await audit(t, { actor: 'founder', kind: 'decision', text: `Founder reassigned routine “${r.name}” to ${connection}` })
   await bump(t)
-  return ok([{ text: `Moved to ${c.name}. Set it up there to start running.`, tone: 'info' }])
+  return ok([{ text: `Moved to ${connection}. ${canSchedule(clientId) ? 'Set it up there to start running.' : 'Use it on demand.'}`, tone: 'info' }])
 }
 
 export async function setRoutineSetup(t: Tx, id: string, setupDone: boolean): Promise<Result> {

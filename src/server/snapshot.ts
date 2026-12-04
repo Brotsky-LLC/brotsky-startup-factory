@@ -17,9 +17,10 @@ function clean<T>(row: Record<string, unknown>): T {
   return out as T
 }
 
-export type RoutineRow = Routine & { clientId: ClientId | null; setupDone: boolean; spec?: RoutineSpec }
+export type RoutineRow = Routine & { clientId: ClientId | null; accountId?: string; setupDone: boolean; spec?: RoutineSpec }
 export type AgentRow = Agent & { clientId: ClientId }
-export type ClientRow = AiClient & { connected: boolean; write: boolean; lastSeenAt?: string; tokens: { id: string; hint: string; label: string; createdAt: string; lastUsedAt?: string }[] }
+export type ClientRow = AiClient & { connected: boolean; write: boolean; lastSeenAt?: string; tokens: { id: string; accountId?: string; hint: string; label: string; createdAt: string; lastUsedAt?: string }[] }
+export type ClientAccount = Pick<typeof s.aiClientAccounts.$inferSelect, 'id' | 'clientId' | 'name' | 'connected' | 'write'>
 export type EntityRow = (typeof OTHER_ENTITIES)[number] & { source?: string; sourceRunId?: string; review?: 'pending' | 'accepted' }
 export type RelationshipRow = { id: string; from: string; to: string; type: s.RelType; label: string; source: string; sourceRunId?: string; review: 'pending' | 'accepted' }
 export type KnowledgeRow = KnowledgeDoc & { source: string; sourceRunId?: string; review: 'pending' | 'accepted'; createdAt: string }
@@ -31,16 +32,16 @@ function recentMonths(n: number, offset = 0) {
   const now = new Date()
   return Array.from({ length: n }, (_, i) => new Date(now.getFullYear(), now.getMonth() - (offset < 0 ? n - 1 - i : -(i + 1)), 1).toLocaleString('en-US', { month: 'short' }))
 }
-export type AuditRow = { seq: number; at: string; time: string; actor: string; kind: 'decision' | 'tool_call'; text: string; tool?: string; runId?: string; routineId?: string; args?: Record<string, unknown>; outcome: 'allowed' | 'refused' | 'recorded'; reason?: string }
+export type AuditRow = { seq: number; at: string; time: string; actor: string; accountId?: string; kind: 'decision' | 'tool_call'; text: string; tool?: string; runId?: string; routineId?: string; args?: Record<string, unknown>; outcome: 'allowed' | 'refused' | 'recorded'; reason?: string }
 export type RunRow = typeof s.workflowRuns.$inferSelect
 export type ClientRun = Omit<RunRow, 'createdAt' | 'tickedAt'>
-export type RoutineRunRow = { id: string; routineId: string; clientId: string; autonomy: number; allowedTools: string[]; status: string; summary?: string; startedAt: string; finishedAt?: string; steps: { at: string; text: string; kind: string }[] }
+export type RoutineRunRow = { id: string; routineId: string; clientId: string; accountId?: string; autonomy: number; allowedTools: string[]; status: string; summary?: string; startedAt: string; finishedAt?: string; steps: { at: string; text: string; kind: string }[] }
 
 export async function loadSnapshot() {
   const [
     settingsRows, businesses, entities, opportunities, weeklyArchive, approvals, policies, experiments, agents, routines, clients, domains, tools,
     playbooks, knowledge, integrations, mcpServers, activity, audit, notes, remediations, runs, sharedCosts, history, stageConfigs, refRows, routineRuns, routineSteps, templates,
-    relationships, tokens, recentRuns, portfolioProjects,
+    relationships, tokens, recentRuns, portfolioProjects, recordTags, clientAccounts,
   ] = await Promise.all([
     db.select().from(s.settings).where(eq(s.settings.id, 1)),
     db.select().from(s.businesses).orderBy(asc(s.businesses.sortOrder)),
@@ -79,6 +80,8 @@ export async function loadSnapshot() {
       name: s.portfolioProjects.name, description: s.portfolioProjects.description, status: s.portfolioProjects.status,
       nextAction: s.portfolioProjects.nextAction, url: s.portfolioProjects.url,
     }).from(s.portfolioProjects).orderBy(asc(s.portfolioProjects.createdAt), asc(s.portfolioProjects.id)),
+    db.select().from(s.recordTags),
+    db.select({ id: s.aiClientAccounts.id, clientId: s.aiClientAccounts.clientId, name: s.aiClientAccounts.name, connected: s.aiClientAccounts.connected, write: s.aiClientAccounts.write }).from(s.aiClientAccounts).orderBy(asc(s.aiClientAccounts.name)),
   ])
   const st = settingsRows[0]
   const mode: Mode = st?.mode ?? 'live'
@@ -107,6 +110,7 @@ export async function loadSnapshot() {
     businesses: accepted(businesses).map(toBusiness),
     entities: accepted(entities).map((e) => clean<EntityRow>(e)),
     portfolioProjects,
+    recordTags: Object.fromEntries(recordTags.map(({ recordKind, recordId, tags }) => [`${recordKind}:${recordId}`, tags])),
     relationships: accepted(relationships).map((r) => clean<RelationshipRow>(r)),
     /** Records an AI client created that wait for the founder's review. */
     pending: {
@@ -143,8 +147,9 @@ export async function loadSnapshot() {
     },
     clients: clients.map((c) => ({
       ...clean<ClientRow>(c), fee: c.fee, lastSeenAt: c.lastSeenAt?.toISOString(),
-      tokens: tokens.filter((t) => t.clientId === c.id).map((t) => ({ id: t.id, hint: t.hint, label: t.label, createdAt: t.createdAt.toISOString(), lastUsedAt: t.lastUsedAt?.toISOString() })),
+      tokens: tokens.filter((t) => t.clientId === c.id).map((t) => ({ id: t.id, accountId: t.accountId ?? undefined, hint: t.hint, label: t.label, createdAt: t.createdAt.toISOString(), lastUsedAt: t.lastUsedAt?.toISOString() })),
     })) as ClientRow[],
+    clientAccounts,
     domains: domains.map((d) => ({ ...clean<Omit<DataDomain, 'tools'>>(d), tools: tools.filter((x) => x.domain === d.id).map((x) => clean<DataDomain['tools'][number]>(x)) })) as DataDomain[],
     playbooks: playbooks.filter((p) => p.state === 'adopted').map((p) => clean<Playbook>(p)),
     knowledge: accepted(knowledge).map(toKnowledge),
