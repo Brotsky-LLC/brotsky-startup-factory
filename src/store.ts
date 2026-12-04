@@ -178,7 +178,7 @@ const api = createStore<State>()((set, get) => {
     sharedCosts: [], templates: {}, history: {}, stageConfig: {}, relationships: [],
     pending: { businesses: [], entities: [], relationships: [], knowledge: [], sharedCosts: [] },
     library: { agents: [], routines: [], playbooks: [], policies: [] },
-    settings: { emergencyStop: false, simStep: 0, validationReviewed: false, version: 0, timeZone: 'UTC', mode: 'live', companyName: null, founderName: null, brief: null, onboardingStep: 0, onboardedAt: null, portfolioBudget: null, defaultAutonomy: 2 },
+    settings: { emergencyStop: false, simStep: 0, validationReviewed: false, version: 0, timeZone: 'UTC', mode: 'live', companyName: null, founderName: null, brief: null, onboardingStep: 0, onboardedAt: null, portfolioBudget: null, defaultAutonomy: 2, reviewMilestoneDays: null },
     ref: { monthsPast: [], monthsFuture: [], reviewMilestones: [], channels: [], knowledgeTypes: [], contentCalendar: [], crossPromos: [], assetReuse: [], trace: [] },
     routineClient: {}, routineSetup: {}, clientAccess: Object.fromEntries(CLIENT_IDS.map((id) => [id, { connected: true, write: true }])) as Data['clientAccess'],
     emergencyStop: false, simStep: 0, validationReviewed: false, version: 0,
