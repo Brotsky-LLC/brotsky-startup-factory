@@ -11,7 +11,7 @@ import { Input, Field } from '@/components/kit/input'
 import { Switch } from '@/components/kit/switch'
 import { Select } from '@/components/kit/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/kit/tabs'
-import { Table, TBody, TD, TH, THead, TR } from '@/components/kit/table'
+import { DataTable } from '@/components/kit/data-table'
 import { STAGE_PHASE, type Business } from '@/data/core'
 import { requestedMonthlyBudget } from '@/data/misc'
 import { autonomyScore, bizCost, hasHistory, isCommercial, isOperating, series, simCustomers, simMrr, totals } from '@/lib/metrics'
@@ -251,27 +251,17 @@ function PortfolioSummary({ rows, sim }: { rows: Business[]; sim: boolean }) {
   return (
     <>
       <div className="hidden md:block">
-        <Table>
-          <THead><TR><TH>Business</TH><TH>Stage</TH><TH>Health</TH><TH className="text-right">MRR</TH><TH className="text-right">Op. cost</TH><TH className="text-right">Profit</TH><TH className="text-right">Customers</TH><TH className="text-right">Founder h/wk</TH><TH>Autonomy</TH></TR></THead>
-          <TBody>
-            {rows.map((b) => {
-              const cost = bizCost(b)
-              return (
-                <TR key={b.id} className="cursor-pointer" onClick={() => nav('business', b.id)}>
-                  <TD className="py-1.5"><button className="flex max-w-[260px] items-center gap-2 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-ring" onClick={(e) => { e.stopPropagation(); nav('business', b.id) }}><BizMark biz={b} size={20} /><span className="min-w-0"><span className="flex items-center gap-1.5 font-medium">{b.name}{b.simulated && <Badge variant="sim">Sim</Badge>}</span><span className="block truncate text-[11px] text-muted-foreground">{b.tagline}</span></span></button></TD>
-                  <TD className="py-1.5"><StageBadge stage={b.stage} /></TD>
-                  <TD className="py-1.5"><HealthDot health={b.health} /></TD>
-                  <TD className="py-1.5 text-right"><RevenueCell b={b} /></TD>
-                  <TD className="num py-1.5 text-right font-mono">{cost === null ? <span className="text-muted-foreground">—</span> : usd(cost)}</TD>
-                  <TD className="py-1.5 text-right"><ProfitCell b={b} sim={sim} /></TD>
-                  <TD className="py-1.5 text-right"><RevenueCell b={b} kind="customers" /></TD>
-                  <TD className="num py-1.5 text-right font-mono">{b.founderHours ?? <span className="text-muted-foreground">—</span>}</TD>
-                  <TD className="py-1.5"><AutonomyBadge level={b.autonomy} /></TD>
-                </TR>
-              )
-            })}
-          </TBody>
-        </Table>
+        <DataTable label="Portfolio businesses" data={rows} onRowClick={(b) => nav('business', b.id)} columns={[
+            { key: 'name', header: 'Business', className: 'py-1.5', render: (_, b) => <button className="flex max-w-[260px] items-center gap-2 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-ring" onClick={(e) => { e.stopPropagation(); nav('business', b.id) }}><BizMark biz={b} size={20} /><span className="min-w-0"><span className="flex items-center gap-1.5 font-medium">{b.name}{b.simulated && <Badge variant="sim">Sim</Badge>}</span><span className="block truncate text-[11px] text-muted-foreground">{b.tagline}</span></span></button> },
+            { key: 'stage', header: 'Stage', className: 'py-1.5', render: (_, b) => <StageBadge stage={b.stage} /> },
+            { key: 'health', header: 'Health', className: 'py-1.5', render: (_, b) => <HealthDot health={b.health} /> },
+            { key: 'mrr', header: 'MRR', className: 'py-1.5 text-right', render: (_, b) => <RevenueCell b={b} /> },
+            { key: 'cost', header: 'Op. cost', className: 'num py-1.5 text-right font-mono', render: (_, b) => { const cost = bizCost(b); return cost === null ? <span className="text-muted-foreground">—</span> : usd(cost) } },
+            { key: 'profit', header: 'Profit', className: 'py-1.5 text-right', render: (_, b) => <ProfitCell b={b} sim={sim} /> },
+            { key: 'customers', header: 'Customers', className: 'py-1.5 text-right', render: (_, b) => <RevenueCell b={b} kind="customers" /> },
+            { key: 'founderHours', header: 'Founder h/wk', className: 'num py-1.5 text-right font-mono', render: (_, b) => b.founderHours ?? <span className="text-muted-foreground">—</span> },
+            { key: 'autonomy', header: 'Autonomy', className: 'py-1.5', render: (_, b) => <AutonomyBadge level={b.autonomy} /> },
+          ]} />
       </div>
       <ul className="md:hidden">
         {rows.map((b) => {
@@ -506,27 +496,17 @@ export function BusinessTable({ rows }: { rows: Business[] }) {
   const demo = useDemo()
   const sim = scenario === 'sim' && demo
   return (
-    <Table>
-      <THead><TR><TH>Business</TH><TH>Lifecycle stage</TH><TH className="text-right">MRR</TH><TH className="text-right">Operating cost</TH><TH className="text-right">Profit</TH><TH>Growth</TH><TH className="text-right">Customers</TH><TH>Health</TH><TH>Autonomy</TH></TR></THead>
-      <TBody>
-        {rows.map((b) => {
-          const cost = bizCost(b)
-          return (
-            <TR key={b.id} className="cursor-pointer" onClick={() => nav('business', b.id)}>
-              <TD><div className="flex items-center gap-2.5"><BizMark biz={b} size={24} /><div className="min-w-0"><div className="flex items-center gap-1.5 font-medium">{b.name}{b.simulated && <Badge variant="sim">Sim</Badge>}</div><div className="truncate text-[11.5px] text-muted-foreground">{b.tagline}</div></div></div></TD>
-              <TD><StageBadge stage={b.stage} /></TD>
-              <TD className="text-right"><RevenueCell b={b} /></TD>
-              <TD className="num text-right font-mono">{cost === null ? <span className="text-muted-foreground">Not recorded</span> : usd(cost)}</TD>
-              <TD className="text-right"><ProfitCell b={b} sim={sim} /></TD>
-              <TD className="text-muted-foreground">{b.kind === 'internal' ? 'Internal value' : 'No verified base'}</TD>
-              <TD className="text-right"><RevenueCell b={b} kind="customers" /></TD>
-              <TD><HealthDot health={b.health} /></TD>
-              <TD><AutonomyBadge level={b.autonomy} /></TD>
-            </TR>
-          )
-        })}
-      </TBody>
-    </Table>
+    <DataTable label="Businesses" data={rows} onRowClick={(b) => nav('business', b.id)} columns={[
+      { key: 'name', header: 'Business', render: (_, b) => <div className="flex items-center gap-2.5"><BizMark biz={b} size={24} /><div className="min-w-0"><div className="flex items-center gap-1.5 font-medium">{b.name}{b.simulated && <Badge variant="sim">Sim</Badge>}</div><div className="truncate text-[11.5px] text-muted-foreground">{b.tagline}</div></div></div> },
+      { key: 'stage', header: 'Lifecycle stage', render: (_, b) => <StageBadge stage={b.stage} /> },
+      { key: 'mrr', header: 'MRR', className: 'text-right', render: (_, b) => <RevenueCell b={b} /> },
+      { key: 'cost', header: 'Operating cost', className: 'num text-right font-mono', render: (_, b) => { const cost = bizCost(b); return cost === null ? <span className="text-muted-foreground">Not recorded</span> : usd(cost) } },
+      { key: 'profit', header: 'Profit', className: 'text-right', render: (_, b) => <ProfitCell b={b} sim={sim} /> },
+      { key: 'growth', header: 'Growth', className: 'text-muted-foreground', render: (_, b) => b.kind === 'internal' ? 'Internal value' : 'No verified base' },
+      { key: 'customers', header: 'Customers', className: 'text-right', render: (_, b) => <RevenueCell b={b} kind="customers" /> },
+      { key: 'health', header: 'Health', render: (_, b) => <HealthDot health={b.health} /> },
+      { key: 'autonomy', header: 'Autonomy', render: (_, b) => <AutonomyBadge level={b.autonomy} /> },
+    ]} />
   )
 }
 
@@ -706,12 +686,16 @@ export function Approvals() {
         <TabsContent value="limits">
           <Card>
             <CardHeader><CardTitle>Agent spending limits and permission boundaries</CardTitle><span className="text-[11.5px] text-muted-foreground">Monthly AI and tool spend per agent. Edit a limit to change it.</span></CardHeader>
-            <Table><THead><TR><TH>Agent</TH><TH>Autonomy</TH><TH className="text-right">Spent</TH><TH>Monthly limit</TH><TH>Utilization</TH><TH>Always needs approval</TH></TR></THead>
-              <TBody>{agents.length === 0 && <TR><TD colSpan={6}><Empty title="No agent roles adopted yet">Adopt agent roles during setup or under AI Workforce. Each gets a monthly limit here.</Empty></TD></TR>}{agents.map((a) => { const u = a.spentMo === null ? null : Math.round((a.spentMo / a.spendLimit) * 100); return (
-                <TR key={a.id}><TD><AgentChip id={a.id} className="font-medium" /></TD><TD><AutonomyBadge level={a.autonomy} /></TD><TD className="num text-right font-mono">{usd(a.spentMo)}</TD>
-                  <TD><Input aria-label={`Limit for ${a.role}`} id={`al-${a.id}`} type="number" className="h-7 w-20" value={a.spendLimit} onChange={(e) => updateAgent(a.id, { spendLimit: Math.max(1, Number(e.target.value)) })} /></TD>
-                  <TD>{u === null ? <span className="text-[11px] text-muted-foreground">No spend recorded</span> : <div className="flex items-center gap-2"><div className="h-1 w-20 overflow-hidden rounded-full bg-border"><div className={cn('h-full', u > 85 ? 'bg-danger' : u > 65 ? 'bg-warning' : 'bg-success')} style={{ width: `${Math.min(100, u)}%` }} /></div><span className="num font-mono text-[11px]">{u}%</span></div>}</TD>
-                  <TD className="max-w-xs text-xs text-muted-foreground">{a.approvalRules.join(' · ')}</TD></TR>) })}</TBody></Table>
+            <DataTable label="Agent spending limits" data={agents}
+              emptyState={<Empty title="No agent roles adopted yet">Adopt agent roles during setup or under AI Workforce. Each gets a monthly limit here.</Empty>}
+              columns={[
+                { key: 'id', header: 'Agent', render: (_, a) => <AgentChip id={a.id} className="font-medium" /> },
+                { key: 'autonomy', header: 'Autonomy', render: (_, a) => <AutonomyBadge level={a.autonomy} /> },
+                { key: 'spentMo', header: 'Spent', className: 'num text-right font-mono', render: (_, a) => usd(a.spentMo) },
+                { key: 'spendLimit', header: 'Monthly limit', render: (_, a) => <Input aria-label={`Limit for ${a.role}`} id={`al-${a.id}`} type="number" className="h-7 w-20" value={a.spendLimit} onChange={(e) => updateAgent(a.id, { spendLimit: Math.max(1, Number(e.target.value)) })} /> },
+                { key: 'utilization', header: 'Utilization', render: (_, a) => { const u = a.spentMo === null ? null : Math.round((a.spentMo / a.spendLimit) * 100); return u === null ? <span className="text-[11px] text-muted-foreground">No spend recorded</span> : <div className="flex items-center gap-2"><div className="h-1 w-20 overflow-hidden rounded-full bg-border"><div className={cn('h-full', u > 85 ? 'bg-danger' : u > 65 ? 'bg-warning' : 'bg-success')} style={{ width: `${Math.min(100, u)}%` }} /></div><span className="num font-mono text-[11px]">{u}%</span></div> } },
+                { key: 'approvalRules', header: 'Always needs approval', className: 'max-w-xs text-xs text-muted-foreground', render: (_, a) => a.approvalRules.join(' · ') },
+              ]} />
           </Card>
         </TabsContent>
         <TabsContent value="audit">

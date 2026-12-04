@@ -8,12 +8,13 @@ import { Badge } from '@/components/kit/badge'
 import { Button } from '@/components/kit/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/kit/card'
 import { Empty } from '@/components/common'
-import { Table, TBody, TD, TH, THead, TR } from '@/components/kit/table'
+import { DataTable } from '@/components/kit/data-table'
 import { num, usd } from '@/lib/utils'
 import type { EngineeringOverview } from '@/server/integrations/engineering'
 import { useStore } from '@/store'
 
 type BusinessFleet = EngineeringOverview['businesses'][number]
+type BusinessFleetPull = NonNullable<NonNullable<BusinessFleet['prlane']>['fleet']>['pulls'][number]
 
 const dateTime = new Intl.DateTimeFormat('en-US', {
   month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC', timeZoneName: 'short',
@@ -73,18 +74,15 @@ function FleetCard({ business }: { business: BusinessFleet }) {
         <p className="px-3.5 pb-2 text-xs text-muted-foreground">
           Showing {fleet.pulls.length} of {fleet.totalCount} cached open PRs by PRLane risk.
         </p>
-        <Table aria-label={`${business.name} open pull requests`}>
-          <THead><TR><TH>Pull request</TH><TH>PRLane stage</TH><TH>CI evidence</TH><TH className="text-right">Estimated CI cost</TH></TR></THead>
-          <TBody>{fleet.pulls.map((pr) => <TR key={pr.id}>
-            <TD className="min-w-56"><a className="font-medium text-primary underline-offset-2 hover:underline" href={pr.url} target="_blank" rel="noreferrer">#{pr.number} {pr.title}</a><div className="mt-0.5 break-all text-xs text-muted-foreground">{pr.repository}</div></TD>
-            <TD><Badge variant="outline">{statusLabel(stages, pr.readiness)}</Badge></TD>
-            <TD>
-              <div>{statusLabel(checks, pr.checkStatus)}</div>
-              <div className="text-xs text-muted-foreground">{pr.checksStale ? 'Stale' : pr.checksCurrent ? 'Current head' : 'Head unverified'}{pr.checkedAt && ` · ${time(pr.checkedAt)}`}</div>
-            </TD>
-            <TD className="num whitespace-nowrap text-right">{pr.estimateCents === null ? 'Unavailable' : usd(pr.estimateCents / 100, { cents: true })}</TD>
-          </TR>)}</TBody>
-        </Table>
+        <DataTable<BusinessFleetPull> label={`${business.name} open pull requests`} data={fleet.pulls} columns={[
+          { key: 'title', header: 'Pull request', className: 'min-w-56', render: (_, pr) => <><a className="font-medium text-primary underline-offset-2 hover:underline" href={pr.url} target="_blank" rel="noreferrer">#{pr.number} {pr.title}</a><div className="mt-0.5 break-all text-xs text-muted-foreground">{pr.repository}</div></> },
+          { key: 'readiness', header: 'PRLane stage', render: (_, pr) => <Badge variant="outline">{statusLabel(stages, pr.readiness)}</Badge> },
+          { key: 'checkStatus', header: 'CI evidence', render: (_, pr) => <>
+            <div>{statusLabel(checks, pr.checkStatus)}</div>
+            <div className="text-xs text-muted-foreground">{pr.checksStale ? 'Stale' : pr.checksCurrent ? 'Current head' : 'Head unverified'}{pr.checkedAt && ` · ${time(pr.checkedAt)}`}</div>
+          </> },
+          { key: 'estimateCents', header: 'Estimated CI cost', className: 'num whitespace-nowrap text-right', render: (_, pr) => pr.estimateCents === null ? 'Unavailable' : usd(pr.estimateCents / 100, { cents: true }) },
+        ]} />
       </> : <CardContent><Empty title="No open pull requests in the PRLane cache" /></CardContent>)}
     </Card>
   )

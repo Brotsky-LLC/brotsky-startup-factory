@@ -15,7 +15,7 @@ import { Progress } from '@/components/kit/progress'
 import { Select } from '@/components/kit/select'
 import { Switch } from '@/components/kit/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/kit/tabs'
-import { Table, TBody, TD, TH, THead, TR } from '@/components/kit/table'
+import { DataTable, type DataColumn } from '@/components/kit/data-table'
 import { AUTONOMY, PROJECT_STATUSES, REVIEW_DAY_MAX, STAGES, reviewMilestoneDays, type Business, type ProjectStatus, type ProjectSubject, type ReviewClass } from '@/data/core'
 import { savePortfolioProjectAction, saveReviewMilestoneDaysAction } from '@/app/actions'
 import type { EntityRow, Snapshot } from '@/server/snapshot'
@@ -111,22 +111,23 @@ export function Businesses() {
           </div>
           <Card>
             <CardHeader className="flex-wrap"><CardTitle>Review milestones</CardTitle><span className="text-[11.5px] text-muted-foreground">Portfolio defaults. Set a business override in its Settings tab.</span><ReviewScheduleEditor days={days} /></CardHeader>
-            <div className="scroll-thin overflow-x-auto"><table className="w-full min-w-[900px] border-collapse text-[12.5px]">
-              <thead><tr><th className="label-caps border-b border-border bg-subtle px-3 py-2 text-left">Business</th>
-                {REVIEW_MILESTONES.map((m, i) => <th key={m.label} className="border-b border-l border-border bg-subtle px-2.5 py-2 text-left align-top font-normal"><div className="label-caps">Day {days[i]}</div><div className="mt-1 text-xs font-medium">{m.label}</div><div className="text-[11px] leading-snug text-muted-foreground">{m.detail}</div></th>)}
-                <th className="label-caps border-b border-l border-border bg-subtle px-3 py-2 text-left">Category</th></tr></thead>
-              <tbody>{businesses.length === 0 && <tr><td colSpan={REVIEW_MILESTONES.length + 2} className="p-3.5"><Empty title="Nothing to review yet">Each accepted business gets a row with its milestones.</Empty></td></tr>}{businesses.map((b) => (
-                <tr key={b.id} className="border-b border-border last:border-0"><td className="px-3 py-2"><BizName id={b.id} className="font-medium" /></td>
-                  {REVIEW_MILESTONES.map((m, i) => {
+            <DataTable label="Review milestones" className="min-w-[900px]" data={businesses}
+              emptyState={<Empty title="Nothing to review yet">Each accepted business gets a row with its milestones.</Empty>}
+              columns={[
+                { key: 'name', header: 'Business', render: (_, b) => <BizName id={b.id} className="font-medium" /> },
+                ...REVIEW_MILESTONES.map((m, i): DataColumn<typeof businesses[number]> => ({
+                  key: `milestone-${m.day}`, header: `Day ${days[i]} · ${m.label}`, headerTooltip: m.detail, className: 'border-l border-border px-2.5',
+                  render: (_, b) => {
                     const status = milestoneStatus(b, m.day, demo)
                     const override = b.reviewMilestoneDays?.[i]
-                    return <td key={m.day} className="border-l border-border px-2.5 py-2">
+                    return <>
                       {status === 'met' ? <span className="flex items-center gap-1.5 text-success"><Check className="size-3.5" />Met</span> : status === 'unverified' ? <BasisBadge basis="unknown" /> : status === 'na' ? <span className="text-xs text-muted-foreground">Measured by savings</span> : <span className="flex items-center gap-1.5 text-muted-foreground"><CircleDashed className="size-3.5" />Open</span>}
                       {override != null && override !== days[i] && <span className="text-xs text-muted-foreground">Day {override} override</span>}
-                    </td>
-                  })}
-                  <td className="border-l border-border px-3 py-2"><Select ariaLabel={`Category for ${b.name}`} className="h-7 w-32 text-xs" value={b.reviewClass} onChange={(v) => { updateBiz(b.id, { reviewClass: v }); toast(`${b.name} classified as ${v}`) }} options={(Object.keys(CLASS_INFO) as ReviewClass[]).map((c) => ({ value: c, label: c }))} /></td></tr>))}</tbody>
-            </table></div>
+                    </>
+                  },
+                })),
+                { key: 'reviewClass', header: 'Category', className: 'border-l border-border', render: (_, b) => <Select ariaLabel={`Category for ${b.name}`} className="h-7 w-32 text-xs" value={b.reviewClass} onChange={(v) => { updateBiz(b.id, { reviewClass: v }); toast(`${b.name} classified as ${v}`) }} options={(Object.keys(CLASS_INFO) as ReviewClass[]).map((c) => ({ value: c, label: c }))} /> },
+              ]} />
           </Card>
           {demo ? <AIBrief title="How internal infrastructure is reviewed">
             <p>Gridline earns no external revenue and is not a failed business. It is reviewed on hours saved for other products (about 18 a month) against its $27 monthly cost, and stays in <b>Maintain</b>.</p>
@@ -427,7 +428,15 @@ export function BusinessWorkspace() {
         <TabsContent value="Sales">
           {exps.filter((e) => e.channel === 'Direct outreach').length === 0 ? <Empty title="No sales motion yet">{b.name} has no direct outreach experiment. Propose one from the Growth tab, or run the first-customer playbook.</Empty> : (
             <Card><CardHeader><CardTitle>Direct outreach</CardTitle><span className="text-[11.5px] text-muted-foreground">Agents draft. Sending always needs your approval.</span></CardHeader>
-              <Table><THead><TR><TH>Experiment</TH><TH>Status</TH><TH className="text-right">Leads</TH><TH className="text-right">Replies</TH><TH className="text-right">Calls</TH><TH className="text-right">Paid</TH><TH>Owner</TH></TR></THead><TBody>{exps.filter((e) => e.channel === 'Direct outreach').map((e) => <TR key={e.id}><TD className="font-medium">{e.name}{e.simulated && <Badge variant="sim" className="ml-1.5">Sim</Badge>}</TD><TD><Badge variant={e.status === 'Running' ? 'primary' : 'default'}>{e.status}</Badge></TD><TD className="num text-right font-mono">{e.id === 'ex4' ? 40 : e.leads}</TD><TD className="num text-right font-mono">0</TD><TD className="num text-right font-mono">{e.id === 'ex-rg1' ? 4 : 0}</TD><TD className="num text-right font-mono">{e.paid === null ? '?' : e.paid}</TD><TD><AgentChip id={e.agentId} /></TD></TR>)}</TBody></Table></Card>)}
+              <DataTable label="Direct outreach experiments" data={exps.filter((e) => e.channel === 'Direct outreach')} columns={[
+                { key: 'name', header: 'Experiment', className: 'font-medium', render: (_, e) => <>{e.name}{e.simulated && <Badge variant="sim" className="ml-1.5">Sim</Badge>}</> },
+                { key: 'status', header: 'Status', render: (_, e) => <Badge variant={e.status === 'Running' ? 'primary' : 'default'}>{e.status}</Badge> },
+                { key: 'leads', header: 'Leads', className: 'num text-right font-mono', render: (_, e) => e.id === 'ex4' ? 40 : e.leads },
+                { key: 'replies', header: 'Replies', className: 'num text-right font-mono', render: () => 0 },
+                { key: 'calls', header: 'Calls', className: 'num text-right font-mono', render: (_, e) => e.id === 'ex-rg1' ? 4 : 0 },
+                { key: 'paid', header: 'Paid', className: 'num text-right font-mono', render: (_, e) => e.paid === null ? '?' : e.paid },
+                { key: 'agentId', header: 'Owner', render: (_, e) => <AgentChip id={e.agentId} /> },
+              ]} /></Card>)}
         </TabsContent>
 
         <TabsContent value="Customers">
@@ -444,8 +453,16 @@ export function BusinessWorkspace() {
 
         <TabsContent value="AI Agents">
           <Card><CardHeader><CardTitle>Agent responsibilities for {b.name}</CardTitle><span className="text-[11.5px] text-muted-foreground">Toggle to assign or unassign. Shared agents also serve other businesses.</span></CardHeader>
-            <Table><THead><TR><TH>Assigned</TH><TH>Agent</TH><TH>Responsibility here</TH><TH>Autonomy</TH><TH>Scope</TH><TH className="text-right">Spend / limit</TH></TR></THead>
-              <TBody>{agents.map((a) => <TR key={a.id} className={cn(!isAssigned(a) && 'opacity-60')}><TD><Switch checked={isAssigned(a)} onCheckedChange={() => toggleAgent(a)} aria-label={`Assign ${a.role}`} /></TD><TD><AgentChip id={a.id} className="font-medium" /></TD><TD className="max-w-md text-xs text-muted-foreground">{a.responsibilities[0]}</TD><TD><AutonomyBadge level={a.autonomy} /></TD><TD><Badge variant="outline">{a.businesses === 'all' ? 'All businesses' : `${a.businesses.length} businesses`}</Badge></TD><TD className="num text-right font-mono text-xs">{usd(a.spentMo)} / {usd(a.spendLimit)}</TD></TR>)}{agents.length === 0 && <TR><TD colSpan={6}><Empty title="No agent roles adopted yet">Adopt roles during setup or under AI Workforce, then assign them here.</Empty></TD></TR>}</TBody></Table>
+            <DataTable label={`Agents for ${b.name}`} data={agents} rowClassName={(a) => cn(!isAssigned(a) && 'opacity-60')}
+              emptyState={<Empty title="No agent roles adopted yet">Adopt roles during setup or under AI Workforce, then assign them here.</Empty>}
+              columns={[
+                { key: 'assigned', header: 'Assigned', render: (_, a) => <Switch checked={isAssigned(a)} onCheckedChange={() => toggleAgent(a)} aria-label={`Assign ${a.role}`} /> },
+                { key: 'id', header: 'Agent', render: (_, a) => <AgentChip id={a.id} className="font-medium" /> },
+                { key: 'responsibilities', header: 'Responsibility here', className: 'max-w-md text-xs text-muted-foreground', render: (_, a) => a.responsibilities[0] },
+                { key: 'autonomy', header: 'Autonomy', render: (_, a) => <AutonomyBadge level={a.autonomy} /> },
+                { key: 'businesses', header: 'Scope', render: (_, a) => <Badge variant="outline">{a.businesses === 'all' ? 'All businesses' : `${a.businesses.length} businesses`}</Badge> },
+                { key: 'spentMo', header: 'Spend / limit', className: 'num text-right font-mono text-xs', render: (_, a) => <>{usd(a.spentMo)} / {usd(a.spendLimit)}</> },
+              ]} />
             <div className="border-t border-border px-3.5 py-2 text-[11.5px] text-muted-foreground">{assigned.length} agents can act on this business. Limits and permissions are managed in AI Workforce.</div></Card>
         </TabsContent>
 
@@ -545,17 +562,41 @@ export function AIWorkforce() {
             <div className="h-[520px] bg-subtle"><ReactFlow nodes={nodes} edges={edges} nodeTypes={orgTypes} fitView fitViewOptions={{ padding: 0.12 }} minZoom={0.3} nodesConnectable={false}><Background gap={18} size={1} color="var(--border)" /><Controls showInteractive={false} position="bottom-right" /></ReactFlow></div></Card>
         </TabsContent>
         <TabsContent value="agents">
-          <Card><Table><THead><TR><TH>Agent</TH><TH>Scope</TH><TH>Current objective</TH><TH>Autonomy</TH><TH className="text-right">Runs</TH><TH className="text-right">Unassisted</TH><TH className="text-right">External spend / limit</TH><TH>Status</TH></TR></THead>
-            <TBody>{agents.map((a) => <TR key={a.id} className="cursor-pointer" onClick={() => setSelId(a.id)}><TD><AgentChip id={a.id} className="font-medium" /></TD><TD><Badge variant="outline">{a.businesses === 'all' ? 'Portfolio' : `${a.businesses.length} businesses`}</Badge></TD><TD className="max-w-xs truncate text-xs text-muted-foreground">{a.objective}</TD><TD><AutonomyBadge level={a.autonomy} /></TD><TD className="num text-right font-mono">{a.runs30 ?? '—'}</TD><TD className="num text-right font-mono">{a.unassisted === null ? '—' : `${a.unassisted}%`}</TD><TD className="num text-right font-mono text-xs">{usd(a.spentMo)} / {usd(a.spendLimit)}</TD><TD><Badge variant={emergencyStop ? 'danger' : a.status === 'active' ? 'success' : a.status === 'paused' ? 'warning' : 'default'}>{emergencyStop ? 'Halted' : a.status}</Badge></TD></TR>)}</TBody></Table></Card>
+          <Card><DataTable label="Agents" data={agents} onRowClick={(a) => setSelId(a.id)} columns={[
+            { key: 'id', header: 'Agent', render: (_, a) => <AgentChip id={a.id} className="font-medium" /> },
+            { key: 'businesses', header: 'Scope', render: (_, a) => <Badge variant="outline">{a.businesses === 'all' ? 'Portfolio' : `${a.businesses.length} businesses`}</Badge> },
+            { key: 'objective', header: 'Current objective', className: 'max-w-xs truncate text-xs text-muted-foreground' },
+            { key: 'autonomy', header: 'Autonomy', render: (_, a) => <AutonomyBadge level={a.autonomy} /> },
+            { key: 'runs30', header: 'Runs', className: 'num text-right font-mono', render: (_, a) => a.runs30 ?? '—' },
+            { key: 'unassisted', header: 'Unassisted', className: 'num text-right font-mono', render: (_, a) => a.unassisted === null ? '—' : `${a.unassisted}%` },
+            { key: 'spentMo', header: 'External spend / limit', className: 'num text-right font-mono text-xs', render: (_, a) => <>{usd(a.spentMo)} / {usd(a.spendLimit)}</> },
+            { key: 'status', header: 'Status', render: (_, a) => <Badge variant={emergencyStop ? 'danger' : a.status === 'active' ? 'success' : a.status === 'paused' ? 'warning' : 'default'}>{emergencyStop ? 'Halted' : a.status}</Badge> },
+          ]} /></Card>
         </TabsContent>
         <TabsContent value="routines">
           <Card><CardHeader><CardTitle>Recurring routines</CardTitle><Button variant="ghost" size="xs" onClick={() => nav('ai-control')}>Set up in an AI client<ArrowRight /></Button></CardHeader>
-            <Table><THead><TR><TH>On</TH><TH>Routine</TH><TH>Schedule or trigger</TH><TH>Agent</TH><TH>Autonomy</TH><TH>Runs in</TH><TH>Last run</TH><TH>Next run</TH></TR></THead>
-              <TBody>{routines.map((r) => <TR key={r.id}><TD><Switch checked={r.enabled} onCheckedChange={(v) => { updateRoutine(r.id, { enabled: v }); toast(`${r.name} ${v ? 'resumed' : 'paused'}`, 'info') }} aria-label={`Enable ${r.name}`} /></TD><TD className="font-medium">{r.name}<div className="text-[11px] font-normal text-muted-foreground">{r.scope}</div></TD><TD className="text-xs">{r.trigger === 'Schedule' ? r.schedule : r.trigger}</TD><TD><AgentChip id={r.agentId} /></TD><TD><AutonomyBadge level={r.autonomy} /></TD><TD>{routineClient[r.id] ? <ClientBadge id={routineClient[r.id]!} /> : <span className="text-xs text-warning">Unassigned</span>}</TD><TD className="text-xs text-muted-foreground">{r.lastRun ? (r.lastRun.includes('T') ? fmtWhen(r.lastRun) : r.lastRun) : 'Never'}</TD><TD className="text-xs">{r.enabled ? r.nextRun : 'Paused'}</TD></TR>)}</TBody></Table></Card>
+            <DataTable label="Recurring routines" data={routines} columns={[
+              { key: 'enabled', header: 'On', render: (_, r) => <Switch checked={r.enabled} onCheckedChange={(v) => { updateRoutine(r.id, { enabled: v }); toast(`${r.name} ${v ? 'resumed' : 'paused'}`, 'info') }} aria-label={`Enable ${r.name}`} /> },
+              { key: 'name', header: 'Routine', className: 'font-medium', render: (_, r) => <>{r.name}<div className="text-[11px] font-normal text-muted-foreground">{r.scope}</div></> },
+              { key: 'trigger', header: 'Schedule or trigger', className: 'text-xs', render: (_, r) => r.trigger === 'Schedule' ? r.schedule : r.trigger },
+              { key: 'agentId', header: 'Agent', render: (_, r) => <AgentChip id={r.agentId} /> },
+              { key: 'autonomy', header: 'Autonomy', render: (_, r) => <AutonomyBadge level={r.autonomy} /> },
+              { key: 'client', header: 'Runs in', render: (_, r) => routineClient[r.id] ? <ClientBadge id={routineClient[r.id]!} /> : <span className="text-xs text-warning">Unassigned</span> },
+              { key: 'lastRun', header: 'Last run', className: 'text-xs text-muted-foreground', render: (_, r) => r.lastRun ? (r.lastRun.includes('T') ? fmtWhen(r.lastRun) : r.lastRun) : 'Never' },
+              { key: 'nextRun', header: 'Next run', className: 'text-xs', render: (_, r) => r.enabled ? r.nextRun : 'Paused' },
+            ]} /></Card>
         </TabsContent>
         <TabsContent value="runs">
           <Card><CardHeader><CardTitle>Execution history</CardTitle><span className="text-[11.5px] text-muted-foreground">Each row is one run: a single execution of a routine, playbook or workflow.</span></CardHeader>
-            <Table><THead><TR><TH>Run</TH><TH>Type</TH><TH>Status</TH><TH className="text-right">External spend</TH><TH>When</TH></TR></THead><TBody>{history.length === 0 && <TR><TD colSpan={5}><Empty title="No runs yet">Each time an AI client calls start_run for a routine, the run appears here with its steps and tool calls.</Empty></TD></TR>}{history.map((h) => <TR key={h.id}><TD className="font-medium">{h.title}{h.sim && <Badge variant="sim" className="ml-1.5">Sim</Badge>}</TD><TD><Badge variant="outline" className="capitalize">{h.kind}</Badge></TD><TD><Badge variant={h.status === 'done' ? 'success' : h.status === 'paused' ? 'warning' : 'primary'}>{h.status === 'done' ? 'Completed' : h.status}</Badge></TD><TD className="num text-right font-mono">${h.cost.toFixed(2)}</TD><TD className="text-xs text-muted-foreground">{h.when}</TD></TR>)}</TBody></Table></Card>
+            <DataTable label="Execution history" data={history}
+              emptyState={<Empty title="No runs yet">Each time an AI client calls start_run for a routine, the run appears here with its steps and tool calls.</Empty>}
+              columns={[
+                { key: 'title', header: 'Run', className: 'font-medium', render: (_, h) => <>{h.title}{h.sim && <Badge variant="sim" className="ml-1.5">Sim</Badge>}</> },
+                { key: 'kind', header: 'Type', render: (_, h) => <Badge variant="outline" className="capitalize">{h.kind}</Badge> },
+                { key: 'status', header: 'Status', render: (_, h) => <Badge variant={h.status === 'done' ? 'success' : h.status === 'paused' ? 'warning' : 'primary'}>{h.status === 'done' ? 'Completed' : h.status}</Badge> },
+                { key: 'cost', header: 'External spend', className: 'num text-right font-mono', render: (_, h) => `$${h.cost.toFixed(2)}` },
+                { key: 'when', header: 'When', className: 'text-xs text-muted-foreground' },
+              ]} /></Card>
         </TabsContent>
         <TabsContent value="live">
           <Card><CardHeader><CardTitle>Agent activity</CardTitle><span className="flex items-center gap-1.5 text-[11.5px] text-muted-foreground">{emergencyStop ? <><span className="size-1.5 rounded-full bg-danger" />Halted</> : <><span className="live-dot size-1.5 rounded-full bg-success" />{demo ? 'Live · simulated execution log' : 'Live · founder and AI client actions'}</>}</span></CardHeader>
