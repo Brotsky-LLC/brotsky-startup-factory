@@ -21,6 +21,8 @@ export async function dropAll(client: postgres.Sql) {
 
 export async function runMigrations(db: Db) {
   await migrate(db, { migrationsFolder: './drizzle' })
+  // Live updates: put the change-feed trigger on any table a migration added (drizzle/0013).
+  await db.execute(dsql`select bsf_watch_tables()`)
 }
 
 /**
