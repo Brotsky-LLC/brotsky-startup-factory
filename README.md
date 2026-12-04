@@ -143,6 +143,12 @@ Any connected AI can also manage routines, with or without a run: `list_routines
 
 `npm run mcp:smoke` exercises all of this against a running app and cleans up after itself.
 
+## Prompt this spot
+
+Admins can press ⌘/Ctrl + Shift + P (or click the launcher in the corner) to open [Prompt this spot](https://www.npmjs.com/package/@brotskyllc/prompt-this-spot). Click the parts of the page you want changed, describe the change, and copy the prompt or send it straight to Claude Code. The prompt names this repository, the page and each element you picked.
+
+Screenshots of each pick are stored in a Vercel Blob store through `/api/prompt-this-spot/screenshot`. Connect one to the Vercel project (it sets `BLOB_READ_WRITE_TOKEN`). Without it, untick "Capture screenshots" in the drawer and prompts carry DOM detail only.
+
 ## Deploy
 
 The app runs on Vercel with a Neon Postgres database. `vercel.json` sets the build command for production and previews.
