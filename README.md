@@ -91,6 +91,15 @@ Admins can do everything. Members can work in the app but cannot change settings
 - With `FACTORY_AUTH=off` the local user is an admin.
 - Admins see an **Admin** link at the foot of the sidebar. The Admin page lists everyone who can sign in, lets an admin make someone an admin or a member (saved as Clerk public metadata), and links to the admin-only pages. You can't change your own role there.
 
+### Clients
+
+A client login sees one business (or a few), and only what you grant. Invite a client from the Admin page: enter their email, pick **Client**, tick the businesses and the sections they can see (Overview is always on; Numbers, Projects, Experiments, Knowledge and Activity are optional), and send. The email links to `/sign-up`, which works only with an invitation while Clerk sign-up is Restricted. You can make an existing person a client, or change a client's access, from the People list.
+
+- Clients land on `/portal`, a read-only page. Every other page redirects them there.
+- Enforced on the server: the portal's queries are filtered to the granted businesses in SQL and only the granted sections' fields are sent. Every server action, `/api/tick` and every page that loads the factory snapshot refuse client logins. The MCP endpoint takes only tokens, which only admins can create.
+- Live updates: the portal subscribes to the same change counter as the app (a number, no data) and re-reads its own filtered data when it moves.
+- Grants are Clerk public metadata (`role: "client"`, `clientAccess: { businesses, sections }`). Malformed grants show nothing. Role checks are cached for up to 15 seconds per server instance; the portal page re-reads grants on every load.
+
 ## Onboarding
 
 1. **Company.** Your company name and your name. These are the only place the app gets them from.

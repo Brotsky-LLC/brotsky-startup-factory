@@ -24,5 +24,5 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       </body>
     </html>
   )
-  return authMode() === 'clerk' ? <ClerkProvider appearance={clerkAppearance} signInUrl="/sign-in" afterSignOutUrl="/sign-in">{page}</ClerkProvider> : page
+  return authMode() === 'clerk' ? <ClerkProvider appearance={clerkAppearance} signInUrl="/sign-in" signUpUrl="/sign-up" afterSignOutUrl="/sign-in">{page}</ClerkProvider> : page
 }
