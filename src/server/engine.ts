@@ -14,7 +14,7 @@ import { db, type Tx } from '@/db'
 export type { Tx }
 import * as s from '@/db/schema'
 import type { RunLog, RunTaskState } from '@/db/schema'
-import { PROJECT_STATUSES, STAGES, STAGE_PHASE, TAG_RECORD_KINDS, type Business, type ProjectSubject, type Stage, type TagRecordKind } from '@/data/core'
+import { PROJECT_STATUSES, STAGES, STAGE_PHASE, TAG_RECORD_KINDS, validReviewMilestoneDays, type Business, type ProjectSubject, type Stage, type TagRecordKind } from '@/data/core'
 import type { OppStatus } from '@/data/opportunities'
 import { EXPERIMENT_STAGES, requestedMonthlyBudget, type Approval, type Experiment, type Policy, type KnowledgeDoc } from '@/data/misc'
 import type { Playbook, TaskDef } from '@/data/workflows'
@@ -341,6 +341,25 @@ export async function createBusiness(t: Tx, name: string, description: string, b
 }
 
 export type BizPatch = Partial<Pick<Business, 'budget' | 'autonomy' | 'reviewClass' | 'objectives' | 'nextAction' | 'founderHours' | 'agentIds'>>
+
+export async function saveReviewMilestoneDays(t: Tx, businessId: string | null, days: number[] | null): Promise<Result> {
+  if (days !== null && !validReviewMilestoneDays(days)) return fail('Enter a positive whole day for each milestone.')
+  let subject = 'the portfolio'
+  if (businessId === null) {
+    await t.update(s.settings).set({ reviewMilestoneDays: days }).where(eq(s.settings.id, 1))
+  } else {
+    const [business] = await t.update(s.businesses).set({ reviewMilestoneDays: days })
+      .where(and(eq(s.businesses.id, businessId), eq(s.businesses.review, 'accepted')))
+      .returning({ name: s.businesses.name })
+    if (!business) return fail('Business not found.')
+    subject = business.name
+  }
+  const change = days ? `set the review milestone days for ${subject} to ${days.join(', ')}` : `reset the review milestone days for ${subject}`
+  await audit(t, { actor: 'founder', kind: 'decision', text: `Founder ${change}` })
+  await bump(t)
+  return ok([{ text: 'Review schedule saved', tone: 'success' }])
+}
+
 export async function updateBiz(t: Tx, id: string, p: BizPatch): Promise<Result> {
   const b = await getBiz(t, id)
   if (!b) return { ok: false, toasts: [] }
