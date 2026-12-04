@@ -4,7 +4,7 @@ import { authMode } from '@/lib/auth-mode'
 
 // /api/mcp checks its own per-client tokens (401 without one). Clerk never runs on it.
 const isMcp = (p: string) => p === '/api/mcp' || p.startsWith('/api/mcp/')
-const isPublic = (p: string) => p.startsWith('/sign-in') || p.startsWith('/icon') || p.startsWith('/apple-icon')
+const isPublic = (p: string) => p.startsWith('/sign-in') || p.startsWith('/sign-up') || p.startsWith('/icon') || p.startsWith('/apple-icon')
 
 // First line of defense. Layouts, server actions and API routes check again (see src/server/session.ts).
 const protect = clerkMiddleware(async (auth, req) => {
