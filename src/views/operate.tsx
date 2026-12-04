@@ -1,5 +1,6 @@
 'use client'
 import { ASSET_REUSE, CHANNELS, CONTENT_CALENDAR, CROSS_PROMOS, HISTORY, MONTHS_PAST, SHARED_COSTS } from '@/lib/live'
+import Link from 'next/link'
 import * as React from 'react'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip as RTooltip, XAxis, YAxis } from 'recharts'
 import { ArrowRight, Check, ExternalLink, Flag, FlaskConical, Loader2, Plus, Send, Sparkles, Wrench } from 'lucide-react'
@@ -209,11 +210,21 @@ export function Growth() {
 }
 
 /* --------------------------------- Engineering -------------------------------- */
+export function EngineeringWorkspaceLink({ businessId }: { businessId: string }) {
+  return <Button asChild variant="outline" size="sm">
+    <Link href={`/engineering?business=${encodeURIComponent(businessId)}`}>Open engineering workspace<ArrowRight /></Link>
+  </Button>
+}
+
 export function EngineeringPanel({ bizId }: { bizId?: string }) {
   const { remediations, dispatchRemediation, businesses } = useStore()
   const { list, single } = useList(bizId)
   const demo = useDemo()
-  const soft = list.filter(hasEng).filter((b) => b.eng.mergedMo > 0)
+  if (!demo && bizId) return <Card><CardContent className="space-y-2 p-3.5">
+    <p className="text-sm text-muted-foreground">See open pull requests, CI blockers, and merge metrics for this business.</p>
+    <EngineeringWorkspaceLink businessId={bizId} />
+  </CardContent></Card>
+  const soft = list.filter(hasEng)
   const s = (k: 'openPRs' | 'brokenCI' | 'conflicts' | 'mergedMo' | 'ciSpend' | 'prodErrors' | 'maintenanceRuns') => sum(soft.map((b) => b.eng[k]))
   const avg = (k: 'coverage' | 'debt') => (soft.length ? Math.round(sum(soft.map((b) => b.eng[k])) / soft.length) : 0)
   const weeks = ['Oct 26', 'Nov 2', 'Nov 9', 'Nov 16', 'Nov 23', 'Nov 30']
