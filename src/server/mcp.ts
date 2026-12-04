@@ -28,6 +28,9 @@ import * as Setup from '@/server/setup'
 import { CRITERIA, weighted, type CriterionKey } from '@/data/opportunities'
 import { buildRoutinePrompt } from '@/lib/routine-prompt'
 import * as Runner from '@/server/runner'
+import * as RA from '@/server/routine-admin'
+import { describeCadence, parseSchedule } from '@/lib/cadence'
+import { CLIENT_IDS } from '@/data/control'
 
 type ClientRow = typeof s.aiClients.$inferSelect
 type AccountRow = typeof s.aiClientAccounts.$inferSelect
@@ -40,7 +43,7 @@ type ToolRow = typeof s.factoryTools.$inferSelect
 class Refusal extends Error {}
 const refuse = (reason: string): never => { throw new Refusal(reason) }
 
-interface Ctx { t: Tx; client: ClientRow; run: RunRow | null; routine: RoutineRow | null; tool: ToolRow; company: string; demo: boolean }
+interface Ctx { t: Tx; client: ClientRow; account?: AccountRow; run: RunRow | null; routine: RoutineRow | null; tool: ToolRow; company: string; demo: boolean }
 /** The onboarding routine. Anything created in one of its runs waits for the founder's review. */
 const SETUP = Runner.SETUP
 const inSetup = (ctx: Pick<Ctx, 'run'>) => ctx.run?.routineId === SETUP
@@ -59,7 +62,13 @@ const BOOKKEEPING = new Set(['start_run', 'log_run_step', 'set_run_status', 'fin
 const RUN_TOOLS = ['start_run', 'log_run_step', 'set_run_status', 'finish_run']
 /** Tools answered before any run exists. */
 const NO_RUN = new Set(['check_in', 'start_run'])
+/**
+ * Routine management works with or without a run, so the founder can ask any connected AI, in a chat,
+ * to set up or change routines. Reads are open; every change is a request the founder approves.
+ */
+const ROUTINE_ADMIN = new Set(['list_routines', 'get_routine', 'propose_routine', 'propose_routine_change', 'propose_routine_removal'])
 const runId = z.string().describe('The run_id returned by start_run')
+const optionalRunId = runId.optional().describe('Optional. Pass it when calling from inside a run')
 const bizId = z.string().describe('Business id, for example "mergeboat"')
 const NO_REVENUE = 'Revenue and customers are recorded only by a connected billing source. No AI client can write them.'
 const NO_PAID = 'Paid conversions are recorded only by a connected billing source. Sign-ups and replies are inputs, never revenue.'
@@ -132,6 +141,45 @@ async function approvalRequest(ctx: Ctx, a: { id?: string; title: string; type: 
     ctx.run.leaseExpiresAt = Runner.leaseUntil(ctx.routine, 'waiting_approval', now)
   }
   return { approval_id: id, status: 'pending', note: 'Only the founder can decide this, in the Approval Center. Check back with get_approval_decision.' }
+}
+
+// Routine requests: the fields an AI may propose, and filing the approval that carries the change.
+const scheduleField = z.string().min(2).max(120).describe('When it runs, in words: "Every day, 7:00 AM", "Mondays, 6:00 AM", "Weekdays at 9:00 AM", "1st of each month", "Every 4 hours" or "On demand". The company time zone applies')
+const stepsField = z.array(z.string().min(3).max(400)).min(1).max(20).describe('The instructions, one step per item. start_run and finish_run are added around them')
+const reasonField = z.string().min(5).max(800).describe('Why: what the founder gains, shown on the approval')
+const routineFields = () => ({
+  tools: z.array(z.string()).max(40).optional().describe('Factory tools this routine may call (names from tools/list). start_run and finish_run are always included'),
+  writes: z.string().max(300).optional().describe('What the routine changes or produces, in one sentence'),
+  condition: z.string().max(200).optional().describe('When to skip, for example "Business has a running experiment". Default: Always'),
+  agent_id: z.string().optional().describe('Agent role id that does the work, for example "ops" or "coo"'),
+  autonomy: z.number().int().min(1).max(4).optional().describe('Autonomy level 1 to 4. Default 2'),
+  client_id: z.enum(CLIENT_IDS as [ClientRow['id'], ...ClientRow['id'][]]).nullable().optional().describe('AI client that runs it. For propose_routine the default is the client making the request; null leaves it unassigned'),
+  account_id: z.string().nullable().optional().describe('A specific account of that client, if any'),
+  business_id: z.string().nullable().optional().describe('The business or external organization it is about, if any'),
+  priority: z.number().int().min(-10).max(10).optional().describe('Higher runs first in a check-in. Default 0'),
+  max_minutes: z.number().int().min(10).max(240).optional().describe('How long one claim lasts without a status update. Default 45'),
+  enabled: z.boolean().optional(),
+})
+type FieldInput = { tools?: string[]; writes?: string; condition?: string; agent_id?: string; autonomy?: number; client_id?: ClientRow['id'] | null; account_id?: string | null; business_id?: string | null; priority?: number; max_minutes?: number; enabled?: boolean; name?: string; schedule?: string; steps?: string[] }
+function toFields(i: FieldInput): RA.RoutineFields {
+  return {
+    name: i.name, schedule: i.schedule, steps: i.steps, tools: i.tools, writes: i.writes, condition: i.condition, agentId: i.agent_id,
+    autonomy: i.autonomy as RA.RoutineFields['autonomy'], clientId: i.client_id, accountId: i.client_id === undefined ? undefined : i.account_id ?? null,
+    businessId: i.business_id, priority: i.priority, maxMinutes: i.max_minutes, enabled: i.enabled,
+  }
+}
+async function fileRoutineAction(ctx: Ctx, action: RA.RoutineAction, reason: string, biz: string) {
+  let checked: Awaited<ReturnType<typeof RA.validateRoutineAction>>
+  try { checked = await RA.validateRoutineAction(ctx.t, action) } catch (e) { if (RA.isInvalid(e)) refuse(e.message); throw e }
+  const dup = await RA.pendingDuplicate(ctx.t, action)
+  if (dup) refuse(`A matching request is already waiting for the founder: ${dup.id} (“${dup.title}”). Do not file it again.`)
+  const out = await approvalRequest(ctx, {
+    title: checked!.title, type: 'Routine change', biz, rationale: reason, evidence: checked!.lines, cost: 0,
+    benefit: action.kind === 'routine.remove' ? 'One less routine to run and pay attention to' : 'Routines match how the work is going',
+    noAction: action.kind === 'routine.create' ? 'The routine is not created.' : 'The routine stays as it is.', priority: 'low',
+  })
+  await ctx.t.update(s.approvals).set({ action }).where(eq(s.approvals.id, out.approval_id))
+  return { ...out, change: checked!.lines, note: 'Nothing changes until the founder approves this in the Approval Center. Approving applies exactly this change.' }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -567,10 +615,40 @@ const TOOLS: Record<string, Def> = {
 
   // Routines and runs
   list_routines: def({
-    schema: z.object({ run_id: runId }).strict(),
-    async handle({ t }) {
+    schema: z.object({ run_id: optionalRunId, include_templates: z.boolean().default(false).describe('Also list built-in templates the founder has not adopted') }).strict(),
+    async handle({ t }, i) {
       const rows = await t.select().from(s.routines).orderBy(asc(s.routines.sortOrder))
-      return { routines: rows.map((r) => ({ id: r.id, name: r.name, schedule: r.schedule, client: r.clientId, agent: r.agentId, autonomy: `L${r.autonomy}`, enabled: r.enabled, tools: getRoutineSpec(r)?.tools ?? [] })) }
+      return {
+        routines: rows.filter((r) => i.include_templates || r.state === 'adopted').map((r) => ({
+          id: r.id, name: r.name, state: r.state, schedule: r.schedule, read_as: describeCadence(parseSchedule(r.schedule)), next_due_at: r.nextDueAt?.toISOString() ?? null,
+          last_run_at: r.lastRunAt?.toISOString() ?? null, last_outcome: r.lastOutcome, client: r.clientId, account: r.accountId, agent: r.agentId,
+          autonomy: `L${r.autonomy}`, enabled: r.enabled, priority: r.priority, tools: getRoutineSpec(r)?.tools ?? [],
+        })),
+      }
+    },
+  }),
+  get_routine: def({
+    schema: z.object({ run_id: optionalRunId, routine_id: z.string() }).strict(),
+    async handle({ t }, i) {
+      const [r] = await t.select().from(s.routines).where(eq(s.routines.id, i.routine_id))
+      if (!r) refuse(`No routine with id "${i.routine_id}".`)
+      const runs = await t.select().from(s.routineRuns).where(eq(s.routineRuns.routineId, r.id)).orderBy(desc(s.routineRuns.startedAt)).limit(5)
+      const spec = getRoutineSpec(r)
+      return {
+        id: r.id, name: r.name, state: r.state, enabled: r.enabled, schedule: r.schedule, read_as: describeCadence(parseSchedule(r.schedule)),
+        next_due_at: r.nextDueAt?.toISOString() ?? null, condition: r.condition, agent: r.agentId, autonomy: r.autonomy, client: r.clientId, account: r.accountId,
+        business: spec?.subject?.id ?? null, priority: r.priority, max_minutes: r.maxMinutes, version: r.version,
+        steps: spec?.steps ?? [], tools: spec?.tools ?? [], writes: spec?.writes ?? null,
+        recent_runs: runs.map((x) => ({ run_id: x.id, started_at: x.startedAt.toISOString(), by: x.clientId, status: x.status, state: x.state, outcome: x.outcome, summary: x.summary?.split('\n')[0].slice(0, 200) ?? null, next_note: x.nextNote })),
+      }
+    },
+  }),
+  propose_routine: def({
+    schema: z.object({ run_id: optionalRunId, ...routineFields(), name: z.string().min(3).max(80), schedule: scheduleField, steps: stepsField, reason: reasonField }).strict(),
+    async handle(ctx, i) {
+      const fields = toFields(i)
+      if (i.client_id === undefined) { fields.clientId = ctx.client.id; fields.accountId = ctx.account?.id ?? null }
+      return fileRoutineAction(ctx, { kind: 'routine.create', fields: { ...fields, name: i.name, schedule: i.schedule, steps: i.steps } }, i.reason, i.business_id ?? 'portfolio')
     },
   }),
   check_in: def({
@@ -642,13 +720,20 @@ const TOOLS: Record<string, Def> = {
     },
   }),
   propose_routine_change: def({
-    schema: z.object({ run_id: runId, routine_id: z.string(), schedule: z.string().max(120).optional(), instructions: z.string().max(2000).optional(), reason: z.string().min(1).max(800) }).strict(),
+    schema: z.object({
+      run_id: optionalRunId, routine_id: z.string(), ...routineFields(), name: z.string().min(3).max(80).optional(), schedule: scheduleField.optional(), steps: stepsField.optional(),
+      instructions: z.string().max(2000).optional().describe('Older form of steps: one step per line'), reason: reasonField,
+    }).strict(),
     async handle(ctx, i) {
-      const [r] = await ctx.t.select().from(s.routines).where(eq(s.routines.id, i.routine_id))
-      if (!r) refuse(`No routine with id "${i.routine_id}".`)
-      if (!i.schedule && !i.instructions) refuse('Pass a new schedule, new instructions, or both.')
-      const what = [i.schedule && `schedule “${i.schedule}”`, i.instructions && 'new instructions'].filter(Boolean).join(' and ')
-      return approvalRequest(ctx, { title: `Change routine “${r.name}”: ${what}`, type: 'Routine change', biz: 'portfolio', rationale: i.reason, evidence: i.instructions ? [i.instructions] : [], cost: 0, benefit: 'Routine better matches how the work is going', noAction: 'The routine keeps its current schedule and instructions.', priority: 'low' })
+      const fields = toFields(i)
+      if (i.instructions && !i.steps) fields.steps = i.instructions.split('\n').map((l) => l.replace(/^\s*(\d+[.)]|[-*])\s*/, '').trim()).filter(Boolean)
+      return fileRoutineAction(ctx, { kind: 'routine.update', routineId: i.routine_id, fields }, i.reason, i.business_id ?? 'portfolio')
+    },
+  }),
+  propose_routine_removal: def({
+    schema: z.object({ run_id: optionalRunId, routine_id: z.string(), reason: reasonField }).strict(),
+    async handle(ctx, i) {
+      return fileRoutineAction(ctx, { kind: 'routine.remove', routineId: i.routine_id }, i.reason, 'portfolio')
     },
   }),
 
@@ -773,13 +858,23 @@ async function guard(t: Tx, client: ClientRow, account: AccountRow | undefined, 
   const [routine] = await t.select().from(s.routines).where(eq(s.routines.id, run.routineId))
   if (!routine?.enabled || routine.state !== 'adopted') refuse(`Routine ${run.routineId} is paused.`)
   if (routine.id !== SETUP && (routine.clientId !== client.id || routine.accountId !== accountId)) refuse('The routine was reassigned. Start a run using its assigned account.')
-  if (!run.allowedTools.includes(tool.name) && !RUN_TOOLS.includes(tool.name)) refuse(`${tool.name} is not on the tool list for “${routine.name}”. Allowed: ${run.allowedTools.join(', ')}.`)
+  if (!run.allowedTools.includes(tool.name) && !RUN_TOOLS.includes(tool.name) && !ROUTINE_ADMIN.has(tool.name)) refuse(`${tool.name} is not on the tool list for “${routine.name}”. Allowed: ${run.allowedTools.join(', ')}.`)
   // In the setup run record_cost only touches records that wait for review, so it needs no more than the setup level.
   const min = run.routineId === SETUP && tool.name === 'record_cost' ? Math.min(tool.min, run.autonomy) : tool.min
   if (min > run.autonomy) refuse(`${tool.name} needs autonomy L${tool.min}. “${routine.name}” runs at L${run.autonomy}.`)
   const writeDisabled = (tool.mode === 'write' && !client.write) || (tool.mode !== 'read' && account?.write === false)
   if (writeDisabled && !BOOKKEEPING.has(tool.name)) refuse(`${client.name} has read-only access. Writes are turned off in AI Control.`)
-  return { t, client, run, routine, tool, company: st?.companyName ?? 'the company', demo: st?.mode === 'demo' }
+  return { t, client, account, run, routine, tool, company: st?.companyName ?? 'the company', demo: st?.mode === 'demo' }
+}
+
+/** Checks for routine management called outside a run: the same switches, with no run or autonomy level. */
+async function guardNoRun(t: Tx, client: ClientRow, account: AccountRow | undefined, tool: ToolRow): Promise<Ctx> {
+  const st = await settings(t)
+  if (st?.emergencyStop) refuse('Emergency stop is on. The factory accepts no tool calls until the founder turns it off.')
+  if (!client.connected) refuse(`${client.name} is disconnected in AI Control.`)
+  if (account && !account.connected) refuse(`The ${account.name} account is disconnected in AI Control.`)
+  if (tool.mode !== 'read' && (!client.write || account?.write === false)) refuse(`${client.name} has read-only access. Requests are turned off in AI Control.`)
+  return { t, client, account, run: null, routine: null, tool, company: st?.companyName ?? 'the company', demo: st?.mode === 'demo' }
 }
 
 type StartAnswer = { status: 'go'; run_id: string; [k: string]: unknown } | { status: 'stop'; reason: string }
@@ -874,14 +969,14 @@ async function callTool({ clientId, accountId }: ClientIdentity, name: string, r
         return asText(answer)
       }
 
-      const ctx = await guard(t, client, account, tool, args)
+      const ctx = ROUTINE_ADMIN.has(name) && !args.run_id ? await guardNoRun(t, client, account, tool) : await guard(t, client, account, tool, args)
       for (const [k, why] of Object.entries(d.forbidden ?? {})) if (k in args) refuse(`${k} is not writable. ${why}`)
       const parsed = d.schema.safeParse(args)
       if (!parsed.success) refuse(z.prettifyError(parsed.error))
       const out = await d.handle(ctx, parsed.data as Record<string, unknown>)
       if (ctx.run && name !== 'finish_run') await Runner.renewLease(t, ctx.run, ctx.routine)
       await E.audit(t, { actor: client.id, accountId, kind: 'tool_call', tool: name, runId: ctx.run?.id, routineId: ctx.routine?.id, args, outcome: 'allowed', text: `${client.name} called ${name}` })
-      await t.insert(s.routineRunSteps).values({ runId: ctx.run!.id, text: `${name}: allowed`, kind: 'tool' })
+      if (ctx.run) await t.insert(s.routineRunSteps).values({ runId: ctx.run.id, text: `${name}: allowed`, kind: 'tool' })
       await E.bump(t)
       return asText(out)
     })
@@ -908,7 +1003,7 @@ async function listTools() {
     delete inputSchema.$schema
     return {
       name: r.name,
-      description: `${r.does}.${r.rule ? ` Rule: ${r.rule}.` : ''} Mode: ${r.mode}. Needs autonomy L${r.min} or higher.${NO_RUN.has(r.name) ? '' : ' Requires run_id from start_run.'}`,
+      description: `${r.does}.${r.rule ? ` Rule: ${r.rule}.` : ''} Mode: ${r.mode}. Needs autonomy L${r.min} or higher.${NO_RUN.has(r.name) ? '' : ROUTINE_ADMIN.has(r.name) ? ' Works with or without a run_id.' : ' Requires run_id from start_run.'}`,
       inputSchema: inputSchema as { type: 'object'; [k: string]: unknown },
       annotations: { readOnlyHint: r.mode === 'read', destructiveHint: false, openWorldHint: false },
     }

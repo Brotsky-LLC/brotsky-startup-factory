@@ -52,6 +52,7 @@ async function main() {
   const [marks] = await sql<{ a: number; n: number }[]>`select coalesce((select max(seq) from activity), 0)::int as a, coalesce((select max(seq) from notes), 0)::int as n`
   const tokens = [await tempToken('claude-code'), await tempToken('other')]
   const runIds: string[] = []
+  const approvalIds: string[] = []
   try {
     check((await post()).status === 401, 'A call without a token is rejected')
     check((await post('bsf_wrong')).status === 401, 'A wrong token is rejected')
@@ -153,6 +154,32 @@ async function main() {
       const swept = json(await claude.callTool({ name: 'check_in', arguments: {} }))
       const [ab] = await sql<{ status: string }[]>`select status from routine_runs where id = ${stale.run_id}`
       check(ab.status === 'abandoned' && swept.due?.some((d: { routine_id: string }) => d.routine_id === RT), 'A run whose claim ran out is marked abandoned and the routine is due again', ab.status)
+
+      // Routine management over the MCP: reads are open, every change is an approval that carries it.
+      const listed = json(await claude.callTool({ name: 'list_routines', arguments: {} }))
+      check(listed.routines?.some((r: { id: string }) => r.id === RT), 'list_routines works without a run')
+      const one = json(await claude.callTool({ name: 'get_routine', arguments: { routine_id: RT } }))
+      check(one.id === RT && one.read_as === 'Every 4 hours' && Array.isArray(one.recent_runs), 'get_routine returns the routine with its recent runs')
+      const badSchedule = await claude.callTool({ name: 'propose_routine', arguments: { name: 'Smoke proposed routine', schedule: 'whenever', steps: ['Do nothing.'], reason: 'Smoke test proposal.' } })
+      check(Boolean(badSchedule.isError) && /not understood/.test(text(badSchedule)), 'propose_routine refuses a schedule it cannot read', text(badSchedule))
+      const badTool = await claude.callTool({ name: 'propose_routine', arguments: { name: 'Smoke proposed routine', schedule: 'Every day, 7:00 AM', steps: ['Do nothing.'], tools: ['approve_everything'], reason: 'Smoke test proposal.' } })
+      check(Boolean(badTool.isError) && /Unknown tools/.test(text(badTool)), 'propose_routine refuses tools that do not exist', text(badTool))
+      const created = json(await claude.callTool({ name: 'propose_routine', arguments: { name: 'Smoke proposed routine', schedule: 'Every day, 7:00 AM', steps: ['Do nothing.'], tools: ['get_portfolio_summary'], reason: 'Smoke test proposal.' } }))
+      if (created.approval_id) approvalIds.push(created.approval_id)
+      const [ap] = await sql<{ action: { kind: string; fields: { name: string; clientId: string } } }[]>`select action from approvals where id = ${created.approval_id ?? ''}`
+      check(created.status === 'pending' && ap?.action.kind === 'routine.create' && ap.action.fields.clientId === 'claude-code', 'propose_routine without a run files an approval carrying the new routine, assigned to the asking AI', JSON.stringify(created.change))
+      const [{ n: notCreated }] = await sql<{ n: number }[]>`select count(*)::int as n from routines where name = 'Smoke proposed routine'`
+      check(notCreated === 0, 'Nothing is created before the founder approves')
+      const dup = await claude.callTool({ name: 'propose_routine', arguments: { name: 'Smoke proposed routine', schedule: 'Every day, 7:00 AM', steps: ['Do nothing.'], reason: 'Smoke test proposal again.' } })
+      check(Boolean(dup.isError) && /already waiting/.test(text(dup)), 'The same request is not filed twice', text(dup))
+      const change = json(await claude.callTool({ name: 'propose_routine_change', arguments: { routine_id: RT, schedule: 'Weekdays at 9:00 AM', priority: 5, reason: 'Smoke test change.' } }))
+      if (change.approval_id) approvalIds.push(change.approval_id)
+      check(change.status === 'pending' && change.change?.some((l: string) => l.startsWith('Schedule: Every 4 hours →')), 'propose_routine_change shows the change as before → after', JSON.stringify(change.change))
+      const removal = json(await claude.callTool({ name: 'propose_routine_removal', arguments: { routine_id: RT, reason: 'Smoke test removal.' } }))
+      if (removal.approval_id) approvalIds.push(removal.approval_id)
+      check(removal.status === 'pending', 'propose_routine_removal files an approval')
+      const setupGone = await claude.callTool({ name: 'propose_routine_removal', arguments: { routine_id: 'r-setup', reason: 'Smoke test removal.' } })
+      check(Boolean(setupGone.isError) && /Company setup/.test(text(setupGone)), 'Company setup cannot be removed over the MCP', text(setupGone))
     } finally {
       await sql`delete from routine_run_steps where run_id in (select id from routine_runs where routine_id = ${RT})`
       await sql`delete from routine_runs where routine_id = ${RT}`
@@ -196,6 +223,7 @@ async function main() {
       await sql`update routines set state = 'template', suggested_by = null where id = 'r-brief' and state = 'suggested'`
       await sql`delete from routine_run_steps where run_id = any(${runIds})`
       await sql`delete from routine_runs where id = any(${runIds})`
+      await sql`delete from approvals where id = any(${approvalIds})`
       await sql`delete from runner_checkins where at >= ${since} and client_id in ('claude-code', 'other')`
       await sql`update routines set next_due_at = ${setupBefore.next_due_at}, last_run_at = ${setupBefore.last_run_at}, last_outcome = ${setupBefore.last_outcome} where id = 'r-setup'`
       await sql`delete from activity where seq > ${marks.a}`
