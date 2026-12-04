@@ -235,7 +235,18 @@ export const ROUTINE_SPEC: Record<string, RoutineSpec> = {
     ],
   },
   'r-idea': { when: 'Mondays at 6:00 AM', writes: 'Up to ten opportunities and one Idea of the Week.', tools: ['start_run', 'list_opportunities', 'search_knowledge', 'save_opportunity', 'set_idea_of_the_week', 'request_approval', 'finish_run'], steps: ['List current opportunities and skip rejected ideas unless you have new evidence.', 'Research ten problems worth solving. Tag every claim as evidence or assumption.', 'Save each with save_opportunity, then publish the strongest with set_idea_of_the_week.', 'Call request_approval for a validation experiment under $100.'] },
-  'r-pr': { when: 'On a failed check or merge conflict', writes: 'Pull requests in GitHub. Run log entries here.', tools: ['start_run', 'get_business', 'log_run_step', 'request_approval', 'finish_run'], steps: ['Read the failing check or merge conflict from GitHub.', 'Fix it on a branch and open a pull request. Log each step with log_run_step.', 'If the change touches auth, billing or a migration, call request_approval and stop.'] },
+  'r-pr': {
+    when: 'On a failed check or merge conflict',
+    writes: 'PR triage notes in Factory and an authorized GitHub pull request when the assigned account can write.',
+    tools: ['start_run', 'get_business', 'log_run_step', 'request_approval', 'finish_run'],
+    steps: [
+      'For a GitHub trigger, supply pr_event with the repository, PR number, exact head SHA, event kind and delivery or check ID to start_run. Handle that PR only.',
+      'Check the current PR head and failure before proposing changes. If the head changed, report the stale event and stop.',
+      'Merge the base into the existing head branch when needed. Never rebase or force-push. Scope any fix to the triggering PR.',
+      'If the runner lacks an approved committer identity, record the diagnosis and handoff. Keep account restrictions in place.',
+      'For authentication, billing or migration changes, request approval and stop. Keep each event and its steps attached to its own run.',
+    ],
+  },
   'r-content': {
     when: 'Every day at 5:30 AM', writes: 'Drafts in the knowledge base and one batched approval request.',
     tools: ['start_run', 'get_portfolio_summary', 'get_business', 'search_knowledge', 'list_experiments', 'save_knowledge', 'request_approval', 'finish_run'],
