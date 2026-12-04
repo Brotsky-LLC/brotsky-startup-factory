@@ -7,7 +7,7 @@ import type { Opportunity, WeeklyRecord } from '@/data/opportunities'
 import type { ActivityItem, Approval, Experiment, Integration, KnowledgeDoc, McpServer, Policy } from '@/data/misc'
 import type { Agent, Routine } from '@/data/agents'
 import type { Playbook, TaskDef } from '@/data/workflows'
-import type { AiClient, ClientId, DataDomain, RoutineSpec, TraceStep } from '@/data/control'
+import { getRoutineSpec, type AiClient, type ClientId, type DataDomain, type RoutineSpec, type TraceStep } from '@/data/control'
 export type { Business }
 
 /** Strip nulls to undefined so rows match the prototype's optional-field types. */
@@ -123,7 +123,7 @@ export async function loadSnapshot() {
       return { ...row, runs30, spentMo: null, unassisted: null }
     }),
     routines: routines.filter((r) => r.state === 'adopted').map((r) => {
-      const row = clean<RoutineRow>(r)
+      const row = { ...clean<RoutineRow>(r), spec: getRoutineSpec(r) }
       if (!live) return row
       const last = lastRunOf(r.id)
       return { ...row, lastRun: last ? last.toISOString() : null }
@@ -131,7 +131,7 @@ export async function loadSnapshot() {
     /** Every built-in template with its state, for onboarding and the template pickers. */
     library: {
       agents: agents.map((a) => clean<AgentRow & { state: string; suggestedBy?: string }>(a)),
-      routines: routines.map((r) => clean<RoutineRow & { state: string; suggestedBy?: string }>(r)),
+      routines: routines.map((r) => ({ ...clean<RoutineRow & { state: string; suggestedBy?: string }>(r), spec: getRoutineSpec(r) })),
       playbooks: playbooks.map((p) => ({ id: p.id, name: p.name, category: p.category, description: p.description, state: p.state, suggestedBy: p.suggestedBy ?? undefined })),
       policies: policies.map((p) => clean<Policy & { state: string; suggestedBy?: string }>(p)),
     },

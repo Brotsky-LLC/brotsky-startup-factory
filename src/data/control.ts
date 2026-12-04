@@ -209,14 +209,40 @@ export const ALL_TOOLS = DOMAINS.flatMap((d) => d.tools.map((t) => ({ ...t, doma
 
 export interface RoutineSpec { tools: string[]; steps: string[]; writes: string; when: string }
 export const ROUTINE_SPEC: Record<string, RoutineSpec> = {
-  'r-brief': { when: 'Every day at 7:00 AM', writes: 'One briefing in the knowledge base. Approval requests if it recommends spend.', tools: ['start_run', 'get_portfolio_summary', 'list_approvals', 'get_finance_summary', 'search_knowledge', 'save_knowledge', 'finish_run'], steps: ['Read the portfolio summary, pending approvals and the finance summary.', 'Search knowledge for founder preferences and apply them.', 'Write a briefing in five sections: what happened, what agents did, what changed financially, what needs attention, recommended actions.', 'Save it with save_knowledge, type "briefing".'] },
+  'r-brief': {
+    when: 'Every day at 7:00 AM', writes: 'One briefing in the knowledge base. Approval requests if it recommends spend.',
+    tools: ['start_run', 'get_portfolio_summary', 'list_approvals', 'get_finance_summary', 'search_knowledge', 'save_knowledge', 'request_approval', 'finish_run'],
+    steps: [
+      'Read the portfolio summary, pending approvals and the finance summary.',
+      'Use search_knowledge with type "Founder preference" and an empty query. Apply the returned preferences.',
+      'Write a briefing in five sections: what happened, what agents did, what changed financially, what needs attention, recommended actions.',
+      'Use request_approval if you recommend spending money. Check for a matching pending request first.',
+      'Save the briefing with save_knowledge, type "briefing".',
+    ],
+  },
   'r-idea': { when: 'Mondays at 6:00 AM', writes: 'Up to ten opportunities and one Idea of the Week.', tools: ['start_run', 'list_opportunities', 'search_knowledge', 'save_opportunity', 'set_idea_of_the_week', 'request_approval', 'finish_run'], steps: ['List current opportunities and skip rejected ideas unless you have new evidence.', 'Research ten problems worth solving. Tag every claim as evidence or assumption.', 'Save each with save_opportunity, then publish the strongest with set_idea_of_the_week.', 'Call request_approval for a validation experiment under $100.'] },
   'r-pr': { when: 'On a failed check or merge conflict', writes: 'Pull requests in GitHub. Run log entries here.', tools: ['start_run', 'get_business', 'log_run_step', 'request_approval', 'finish_run'], steps: ['Read the failing check or merge conflict from GitHub.', 'Fix it on a branch and open a pull request. Log each step with log_run_step.', 'If the change touches auth, billing or a migration, call request_approval and stop.'] },
-  'r-content': { when: 'Every day at 5:30 AM', writes: 'Drafts in your content tool. One batched approval.', tools: ['start_run', 'get_business', 'search_knowledge', 'list_experiments', 'request_approval', 'finish_run'], steps: ['For each brand with an empty calendar slot, read the business and any running experiment.', 'Draft posts in your content tool. Do not schedule or publish.', 'Call request_approval once for the whole batch.'] },
+  'r-content': {
+    when: 'Every day at 5:30 AM', writes: 'Drafts in the knowledge base and one batched approval request.',
+    tools: ['start_run', 'get_portfolio_summary', 'get_business', 'search_knowledge', 'list_experiments', 'save_knowledge', 'request_approval', 'finish_run'],
+    steps: [
+      'Read the portfolio and recent knowledge entries. For each relevant brand, check for an existing draft for the same date and any running experiment.',
+      'Save each new draft with save_knowledge, type "Marketing draft", and link it to the relevant business. Keep drafts private.',
+      'Call request_approval once for the new drafts, with links or titles for the founder to review.',
+    ],
+  },
   'r-aeo': { when: 'Wednesdays at 6:00 AM', writes: 'Visibility results and content recommendations.', tools: ['start_run', 'get_portfolio_summary', 'record_experiment_result', 'save_knowledge', 'finish_run'], steps: ['Sample how AI assistants answer the key prompts for each brand.', 'Record the scores. They are inputs, not revenue.', 'Save three content recommendations per brand to knowledge.'] },
   'r-acq': { when: 'Every day at 6:30 AM', writes: 'Experiment results. A note only when something changed.', tools: ['start_run', 'list_experiments', 'record_experiment_result', 'log_activity', 'finish_run'], steps: ['List running experiments.', 'Record new sign-ups, replies and spend for each.', 'Never record a paying customer. Only a connected billing source can.'] },
-  'r-cost': { when: 'Fridays at 4:00 PM', writes: 'Cost entries labeled actual or estimate. Budget proposals.', tools: ['start_run', 'get_finance_summary', 'record_cost', 'propose_budget_change', 'finish_run'], steps: ['Read the finance summary and each provider’s usage.', 'Record this week’s costs with a label.', 'If a business is above 90% of budget, call propose_budget_change.'] },
-  'r-review': { when: 'The 1st of each month', writes: 'One review per business and a strategic recommendation for approval.', tools: ['start_run', 'get_business', 'list_experiments', 'get_finance_summary', 'save_knowledge', 'request_approval', 'finish_run'], steps: ['For each business past Launched, compare results with its review milestones.', 'Recommend Growth, Maintain, Experiment or Sunset, and say what evidence would change that.', 'Save the review, then call request_approval for the recommendation.'] },
+  'r-cost': {
+    when: 'Fridays at 4:00 PM', writes: 'A cost review, budget proposals, and cost entries when the routine has permission.',
+    tools: ['start_run', 'get_finance_summary', 'record_cost', 'save_knowledge', 'propose_budget_change', 'finish_run'],
+    steps: [
+      'Read the finance summary. Identify documented monthly costs and note any providers whose costs are missing.',
+      'With L3 or higher and confirmed inputs, record new monthly costs as actual or estimate. Save a cost review in the knowledge base at any level that allows save_knowledge.',
+      'If recorded costs exceed 90% of a known budget, use propose_budget_change with the evidence.',
+    ],
+  },
+  'r-review': { when: 'The 1st of each month', writes: 'One review per business and a strategic recommendation for approval.', tools: ['start_run', 'get_portfolio_summary', 'get_business', 'list_experiments', 'get_finance_summary', 'save_knowledge', 'request_approval', 'finish_run'], steps: ['List the current portfolio. For each business past Launched, compare results with its review milestones.', 'Recommend Growth, Maintain, Experiment or Sunset, and say what evidence would change that.', 'Save the review, then call request_approval for the recommendation.'] },
 }
 
 /** The first routine every factory has: the AI client sets up the company from the founder's brief. */
@@ -237,6 +263,8 @@ ROUTINE_SPEC['r-setup'] = {
     'Tell the founder that everything waits for their review in the app.',
   ],
 }
+
+export const getRoutineSpec = (r: { id: string; spec?: RoutineSpec | null }) => ROUTINE_SPEC[r.id] ?? r.spec ?? undefined
 
 export const MCP_URL = 'https://factory.example.com/mcp'
 

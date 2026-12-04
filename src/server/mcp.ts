@@ -23,6 +23,7 @@ import * as s from '@/db/schema'
 import * as E from '@/server/engine'
 import type { Tx } from '@/server/engine'
 import { STAGES, type Stage } from '@/data/core'
+import { getRoutineSpec } from '@/data/control'
 import * as Setup from '@/server/setup'
 import { CRITERIA, weighted, type CriterionKey } from '@/data/opportunities'
 import { buildRoutinePrompt } from '@/lib/routine-prompt'
@@ -535,7 +536,7 @@ const TOOLS: Record<string, Def> = {
     schema: z.object({ run_id: runId }).strict(),
     async handle({ t }) {
       const rows = await t.select().from(s.routines).orderBy(asc(s.routines.sortOrder))
-      return { routines: rows.map((r) => ({ id: r.id, name: r.name, schedule: r.schedule, client: r.clientId, agent: r.agentId, autonomy: `L${r.autonomy}`, enabled: r.enabled, tools: r.spec?.tools ?? [] })) }
+      return { routines: rows.map((r) => ({ id: r.id, name: r.name, schedule: r.schedule, client: r.clientId, agent: r.agentId, autonomy: `L${r.autonomy}`, enabled: r.enabled, tools: getRoutineSpec(r)?.tools ?? [] })) }
     },
   }),
   start_run: def({
@@ -694,14 +695,15 @@ async function startRun(t: Tx, client: ClientRow, routineId: string): Promise<St
   if (routine.id !== SETUP && !routine.clientId) return stop(`“${routine.name}” is not assigned to any AI client yet. The founder assigns it in AI Control.`)
   if (routine.id !== SETUP && routine.clientId !== client.id) return stop(`“${routine.name}” is assigned to ${routine.clientId}, not ${client.id}.`)
   const [agent] = await t.select().from(s.agents).where(eq(s.agents.id, routine.agentId))
-  const tools = Array.from(new Set([...(routine.spec?.tools ?? []), 'start_run', 'finish_run']))
+  const spec = getRoutineSpec(routine)
+  const tools = Array.from(new Set([...(spec?.tools ?? []), 'start_run', 'finish_run']))
   const id = E.uid('run')
   await t.insert(s.routineRuns).values({ id, routineId: routine.id, clientId: client.id, autonomy: routine.autonomy, allowedTools: tools, status: 'running' })
   await E.logActivity(t, { agentId: routine.agentId, biz: 'portfolio', text: `${client.name} started “${routine.name}”`, kind: 'active' })
   return {
     status: 'go', run_id: id, routine: { id: routine.id, name: routine.name, schedule: routine.schedule }, agent_role: agent?.role ?? routine.agentId,
     autonomy: `L${routine.autonomy}`, allowed_tools: tools,
-    instructions: buildRoutinePrompt(routine, agent?.role ?? 'agent', routine.spec, st?.companyName),
+    instructions: buildRoutinePrompt(routine, agent?.role ?? 'agent', spec, st?.companyName),
     rules: [
       'Pass run_id to every other tool.',
       'Tools outside allowed_tools are refused and the refusal is audited.',
