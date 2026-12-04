@@ -19,7 +19,8 @@
     "db:reset": "tsx --env-file-if-exists=.env scripts/seed.ts",
     "db:seed:demo": "tsx --env-file-if-exists=.env scripts/seed.ts --demo",
     "mcp:smoke": "tsx --env-file-if-exists=.env scripts/mcp-smoke.ts",
-    "tunnel": "ngrok http ${APP_PORT:-3000}"
+    "tunnel": "ngrok http ${APP_PORT:-3000}",
+    "test": "node --conditions=react-server --import tsx --test src/server/integrations/*.test.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
