@@ -71,6 +71,13 @@
       "when": 1796344290599,
       "tag": "0009_record_tags_and_ai_accounts",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796351612913,
+      "tag": "0010_review_milestone_days",
+      "breakpoints": true
     }
   ]
 }
