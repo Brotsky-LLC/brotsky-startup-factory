@@ -8,7 +8,7 @@ import { currentUserId } from './session'
  * Every function takes a transaction and returns the toasts the founder should see. Changes bump
  * settings.version so open browsers refresh.
  */
-import { and, asc, desc, eq, inArray, like, lt, ne, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, like, lt, ne, or, sql } from 'drizzle-orm'
 import { z } from 'zod/v4'
 import { db, type Tx } from '@/db'
 export type { Tx }
@@ -22,6 +22,7 @@ import type { Playbook, TaskDef } from '@/data/workflows'
 import type { Routine, Agent } from '@/data/agents'
 import type { ClientId } from '@/data/control'
 import { canSchedule } from '@/data/clients'
+import { businessChecksSchema, initializeChecks, nextBusinessCheck, type BusinessCheckState } from '@/lib/business-routine'
 import { seedRows } from '@/db/seed-data'
 
 export type Tone = 'success' | 'info' | 'warning' | 'danger'
@@ -496,10 +497,11 @@ export async function updateAgent(t: Tx, id: string, p: AgentPatch): Promise<Res
 export async function updateRoutine(t: Tx, id: string, p: Partial<Omit<Routine, 'id'>>): Promise<Result> {
   const [r] = await t.select().from(s.routines).where(eq(s.routines.id, id))
   if (!r) return { ok: false, toasts: [] }
+  if (r.businessChecksActive && Object.keys(p).some((field) => field !== 'enabled')) return fail('Manage the schedule on the business routine page.')
   // A new schedule, or turning a paused routine back on, recomputes when it is next due (from now).
   const reschedule = ('schedule' in p && p.schedule !== r.schedule) || (p.enabled === true && !r.enabled)
   const changesInstructions = (['schedule', 'trigger', 'condition', 'autonomy', 'agentId'] as const).some((k) => k in p && p[k] !== r[k])
-  await t.update(s.routines).set({ ...p, ...(reschedule && { nextDueAt: null }), ...(changesInstructions && { version: r.version + 1 }) }).where(eq(s.routines.id, id))
+  await t.update(s.routines).set({ ...p, ...(reschedule && { nextDueAt: r.businessChecksActive && r.businessChecks ? nextBusinessCheck(r.businessChecks) : null }), ...(changesInstructions && { version: r.version + 1 }) }).where(eq(s.routines.id, id))
   if ('enabled' in p) await audit(t, { actor: 'founder', kind: 'decision', text: `Founder ${p.enabled ? 'enabled' : 'paused'} routine “${r.name}”` })
   else if ('autonomy' in p || 'budget' in p) await audit(t, { actor: 'founder', kind: 'decision', text: `Founder changed routine “${r.name}”: ${Object.entries(p).map(([k, v]) => `${k} ${v}`).join(', ')}` })
   await bump(t)
@@ -513,6 +515,36 @@ export async function addRoutine(t: Tx): Promise<Result<string>> {
   await t.insert(s.routines).values({ id, sortOrder: maxSort.m + 1, name: 'New automation', schedule: 'Every day, 9:00 AM', trigger: 'Schedule', condition: 'Always', agentId: 'ops', budget: 1, autonomy: defaultAutonomy, enabled: false, lastRun: 'Never', nextRun: 'When enabled', notify: 'Briefing', scope: 'Portfolio', clientId: null, setupDone: false, spec: null, state: 'adopted' })
   await bump(t)
   return ok([], id)
+}
+
+function businessReviewRow(subject: ProjectSubject & { name: string }, sortOrder: number, schedule: string, assigned: boolean): typeof s.routines.$inferInsert {
+  const { id, kind, name } = subject
+  return {
+    id: `r-weekly-review-${kind}-${id}`, sortOrder, name: `${name} weekly review`,
+    schedule, trigger: 'Schedule', condition: 'Weekly review', agentId: 'ops', budget: 0, autonomy: 2,
+    enabled: assigned, lastRun: null, nextRun: schedule, notify: 'Knowledge base', scope: name,
+    clientId: assigned ? 'claude' : null, state: 'adopted',
+    spec: {
+      subject: { id, kind }, when: schedule,
+      writes: 'One private weekly review in the knowledge base, linked to this portfolio entry.',
+      tools: ['start_run', 'get_business', 'search_knowledge', 'save_knowledge', 'finish_run'],
+      steps: [
+        `Call get_business with business_id ${JSON.stringify(id)}. Review only the returned entry.`,
+        'Use search_knowledge to find this week’s review and any addenda. Skip only if together they cover every non-archived project. Add one private note covering omitted projects if an earlier note is incomplete.',
+        'Cover every non-archived project, including Planned work. Group by area, count coverage, state missing objectives or evidence, and record one measurable next action. Check the prior recommendation against verified evidence.',
+        ...(kind === 'external' ? ['Use only authorized information about this organization. Keep its finances and metrics out of company rollups.'] : []),
+        'Save one private note with save_knowledge, type "Business review", titled with the entry name and the date (YYYY-MM-DD). The server links it to the entry.',
+      ],
+    },
+  }
+}
+
+export async function ensureBusinessReview(t: Tx, subject: ProjectSubject & { name: string }) {
+  const [{ timeZone }, [{ m }]] = await Promise.all([
+    settingsRow(t),
+    t.select({ m: sql<number>`coalesce(max(${s.routines.sortOrder}), 0)::int` }).from(s.routines),
+  ])
+  await t.insert(s.routines).values(businessReviewRow(subject, m + 1, `Monday at 9:00 AM (${timeZone})`, false)).onConflictDoNothing()
 }
 
 export async function addPortfolioReviews(t: Tx): Promise<Result> {
@@ -538,32 +570,68 @@ export async function addPortfolioReviews(t: Tx): Promise<Result> {
   if (!subjects.length) return ok([{ text: 'Every portfolio entry already has a weekly review.', tone: 'info' }])
 
   const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']
-  const inserted = await t.insert(s.routines).values(subjects.map(({ id, name, kind }, index) => {
+  const inserted = await t.insert(s.routines).values(subjects.map((subject, index) => {
     const schedule = `${weekdays[index % weekdays.length]} at ${index % 10 < 5 ? '8:00' : '9:00'} AM (${timeZone})`
-    return {
-      id: `r-weekly-review-${kind}-${id}`, sortOrder: maxSort.m + index + 1, name: `${name} weekly review`,
-      schedule, trigger: 'Schedule', condition: 'Weekly review', agentId: 'ops', budget: 0, autonomy: 2 as const,
-      enabled: true, lastRun: null, nextRun: schedule, notify: 'Knowledge base', scope: name,
-      clientId: 'claude' as const, state: 'adopted' as const,
-      spec: {
-        subject: { id, kind }, when: schedule,
-        writes: 'One private weekly review in the knowledge base, linked to this portfolio entry.',
-        tools: ['start_run', 'get_business', 'search_knowledge', 'save_knowledge', 'finish_run'],
-        steps: [
-          `Call get_business with business_id ${JSON.stringify(id)}. Review only the returned entry.`,
-          'Use search_knowledge with an empty query to look for earlier runs of this review. Skip saving if this week has already been reviewed.',
-          'Summarize verified changes, open blockers or missing evidence, and one specific next action. Use the business objectives and each active project’s status and next action. Distinguish unknowns from verified facts.',
-          ...(kind === 'external' ? ['Use only authorized information about this organization. Keep its finances and metrics out of company rollups.'] : []),
-          'Save one private note with save_knowledge, type "Business review", titled with the entry name and the date (YYYY-MM-DD). The server links it to the entry.',
-        ],
-      },
-    }
+    return businessReviewRow(subject, maxSort.m + index + 1, schedule, true)
   })).onConflictDoNothing().returning({ id: s.routines.id })
   if (!inserted.length) return ok([{ text: 'Every portfolio entry already has a weekly review.', tone: 'info' }])
 
   await audit(t, { actor: 'founder', kind: 'decision', text: `Founder added ${inserted.length} weekly portfolio entry reviews` })
   await bump(t)
   return ok([{ text: `Added ${inserted.length} weekly reviews. Set up their schedules in Claude.`, tone: 'success' }])
+}
+
+/** Reuse the existing business review and its history when adopting the shared runner. */
+export async function saveBusinessChecks(t: Tx, subject: ProjectSubject, input: unknown): Promise<Result> {
+  if (!subject || typeof subject.id !== 'string' || !['business', 'external'].includes(subject.kind)) return fail('Choose a business.')
+  const parsed = input === null ? null : businessChecksSchema.safeParse(input)
+  if (parsed && !parsed.success) return fail(parsed.error.issues.map((issue) => [issue.path.join('.'), issue.message].filter(Boolean).join(': ')).join(' '))
+  const [entry] = subject.kind === 'business'
+    ? await t.select({ name: s.businesses.name }).from(s.businesses).where(and(eq(s.businesses.id, subject.id), eq(s.businesses.review, 'accepted'), inArray(s.businesses.kind, ['owned', 'internal', 'managed']))).for('update')
+    : await t.select({ name: s.entities.name }).from(s.entities).where(and(eq(s.entities.id, subject.id), eq(s.entities.review, 'accepted'), eq(s.entities.kind, 'external'))).for('update')
+  if (!entry) return fail('That business is unavailable.')
+  const [routine] = await t.select().from(s.routines).where(and(
+    eq(s.routines.state, 'adopted'),
+    or(eq(s.routines.condition, 'Weekly review'), sql`${s.routines.businessChecks} IS NOT NULL`),
+    sql`${s.routines.spec} #>> '{subject,id}' = ${subject.id}`,
+    sql`${s.routines.spec} #>> '{subject,kind}' = ${subject.kind}`,
+  )).orderBy(sql`(${s.routines.businessChecks} IS NOT NULL) DESC`, asc(s.routines.sortOrder)).limit(1).for('update')
+  if (!routine) return fail('Add a weekly business review in AI Control first.')
+  const [open] = await t.select({ id: s.routineRuns.id }).from(s.routineRuns)
+    .where(and(eq(s.routineRuns.routineId, routine.id), eq(s.routineRuns.status, 'running'))).limit(1)
+  if (open) return fail('Wait for the current review to finish before changing its checks.')
+
+  let businessChecks: BusinessCheckState[] | null = routine.businessChecks
+  if (parsed?.success) {
+    if (!routine.businessChecksActive) {
+      if (!routine.clientId || !canSchedule(routine.clientId) || routine.autonomy < 2) return fail('Assign this review to a scheduled AI client at autonomy L2 or higher.')
+      const [client] = await t.select().from(s.aiClients).where(eq(s.aiClients.id, routine.clientId))
+      const [account] = routine.accountId ? await t.select().from(s.aiClientAccounts)
+        .where(and(eq(s.aiClientAccounts.id, routine.accountId), eq(s.aiClientAccounts.clientId, routine.clientId))) : []
+      if (!client?.connected || !client.write || (routine.accountId && (!account?.connected || !account.write))) {
+        return fail('The assigned runner needs an active connection with write access.')
+      }
+      const [recent] = await t.select({ at: s.runnerCheckins.at }).from(s.runnerCheckins).where(and(
+        eq(s.runnerCheckins.clientId, routine.clientId),
+        routine.accountId ? eq(s.runnerCheckins.accountId, routine.accountId) : sql`${s.runnerCheckins.accountId} IS NULL`,
+        sql`${s.runnerCheckins.at} > now() - interval '2 hours'`,
+        sql`(${s.runnerCheckins.routineIds} IS NULL OR ${s.runnerCheckins.routineIds} ? ${routine.id})`,
+      )).limit(1)
+      if (!recent) return fail('Run the hourly Factory task once with this business in scope, then save the checks.')
+    }
+    const { timeZone } = await settingsRow(t)
+    businessChecks = initializeChecks(parsed.data, new Date(), timeZone, routine.businessChecks ?? [])
+    if (!routine.businessChecksActive && routine.nextDueAt) {
+      const weekly = businessChecks.find((check) => !check.onceAt && check.schedules.length === 1 && check.schedules[0] === routine.schedule)
+      if (weekly) weekly.dueAt = routine.nextDueAt.toISOString()
+    }
+  }
+  await t.update(s.routines).set({
+    businessChecks, businessChecksActive: !!parsed, nextDueAt: parsed && businessChecks ? nextBusinessCheck(businessChecks) : null, version: routine.version + 1,
+  }).where(eq(s.routines.id, routine.id))
+  await audit(t, { actor: 'founder', kind: 'decision', text: parsed && businessChecks ? `Saved ${businessChecks.length} business checks for ${entry.name}` : `Restored the standalone review for ${entry.name}`, routineId: routine.id })
+  await bump(t)
+  return ok([{ text: parsed ? 'Business checks saved.' : 'Standalone review restored.', tone: 'success' }])
 }
 
 const projectSchema = z.object({
@@ -710,6 +778,7 @@ export async function setRoutineClient(t: Tx, id: string, clientId: ClientId | n
   if (!c) return { ok: false, toasts: [] }
   const [account] = accountId ? await t.select().from(s.aiClientAccounts).where(and(eq(s.aiClientAccounts.id, accountId), eq(s.aiClientAccounts.clientId, clientId))) : []
   if (accountId && !account) return fail('That account is unavailable for this AI client.')
+  if (r.businessChecksActive && (!canSchedule(clientId) || !c.connected || !c.write || (accountId && (!account?.connected || !account.write)))) return fail('Choose a connected and write-enabled account that supports the hourly runner.')
   if (!canSchedule(clientId) && !account) return fail(`${c.name} runs on demand. Select a named account to use it for this routine.`)
   await t.update(s.routines).set({ clientId, accountId, setupDone: false }).where(eq(s.routines.id, id))
   const connection = account ? `${c.name} · ${account.name}` : c.name

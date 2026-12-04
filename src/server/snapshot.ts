@@ -1,10 +1,11 @@
 import 'server-only'
-import { asc, desc, eq, gte, isNull } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, inArray, isNull, ne, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import * as s from '@/db/schema'
 import type { Business, OTHER_ENTITIES } from '@/data/core'
 import type { Opportunity, WeeklyRecord } from '@/data/opportunities'
 import type { ActivityItem, Approval, Experiment, Integration, KnowledgeDoc, McpServer, Policy } from '@/data/misc'
+import type { BusinessCheckState } from '@/lib/business-routine'
 import type { Agent, Routine } from '@/data/agents'
 import type { Playbook, TaskDef } from '@/data/workflows'
 import { getRoutineSpec, type AiClient, type ClientId, type DataDomain, type RoutineSpec, type TraceStep } from '@/data/control'
@@ -17,7 +18,7 @@ function clean<T>(row: Record<string, unknown>): T {
   return out as T
 }
 
-export type RoutineRow = Routine & { clientId: ClientId | null; accountId?: string; setupDone: boolean; spec?: RoutineSpec; nextDueAt?: string; lastRunAt?: string; lastOutcome?: string; priority?: number; maxMinutes?: number; version?: number }
+export type RoutineRow = Routine & { clientId: ClientId | null; accountId?: string; setupDone: boolean; spec?: RoutineSpec; businessChecks?: BusinessCheckState[]; businessChecksActive?: boolean; lastVerifiedRun?: { at: string; source: 'runner' | 'github'; outcome: string }; nextDueAt?: string; lastRunAt?: string; lastOutcome?: string; priority?: number; maxMinutes?: number; version?: number }
 export type AgentRow = Agent & { clientId: ClientId }
 export type ClientRow = AiClient & { connected: boolean; write: boolean; lastSeenAt?: string; tokens: { id: string; accountId?: string; hint: string; label: string; createdAt: string; lastUsedAt?: string }[] }
 export type ClientAccount = Pick<typeof s.aiClientAccounts.$inferSelect, 'id' | 'clientId' | 'name' | 'email' | 'plan' | 'fee' | 'connected' | 'write'>
@@ -35,13 +36,13 @@ function recentMonths(n: number, offset = 0) {
 export type AuditRow = { seq: number; at: string; time: string; actor: string; accountId?: string; kind: 'decision' | 'tool_call'; text: string; tool?: string; runId?: string; routineId?: string; args?: Record<string, unknown>; outcome: 'allowed' | 'refused' | 'recorded'; reason?: string }
 export type RunRow = typeof s.workflowRuns.$inferSelect
 export type ClientRun = Omit<RunRow, 'createdAt' | 'tickedAt'>
-export type RoutineRunRow = { id: string; routineId: string; clientId: string; accountId?: string; autonomy: number; allowedTools: string[]; status: string; summary?: string; startedAt: string; finishedAt?: string; state?: 'claimed' | 'working' | 'blocked' | 'waiting_approval'; currentStep?: string; progress?: number; blockedOn?: string; needs?: string; statusAt?: string; leaseExpiresAt?: string; dueAt?: string; outcome?: string; nextNote?: string; routineVersion?: number; steps: { at: string; text: string; kind: string }[] }
+export type RoutineRunRow = { id: string; routineId: string; clientId: string; accountId?: string; autonomy: number; allowedTools: string[]; status: string; summary?: string; startedAt: string; finishedAt?: string; state?: 'claimed' | 'working' | 'blocked' | 'waiting_approval'; currentStep?: string; progress?: number; blockedOn?: string; needs?: string; statusAt?: string; leaseExpiresAt?: string; dueAt?: string; outcome?: string; nextNote?: string; routineVersion?: number; prEvent?: NonNullable<typeof s.routineRuns.$inferSelect['prEvent']>; steps: { at: string; text: string; kind: string }[] }
 
 export async function loadSnapshot() {
   const [
     settingsRows, businesses, entities, opportunities, weeklyArchive, approvals, policies, experiments, agents, routines, clients, domains, tools,
     playbooks, knowledge, integrations, mcpServers, activity, audit, notes, remediations, runs, sharedCosts, history, stageConfigs, refRows, routineRuns, routineSteps, templates,
-    relationships, tokens, recentRuns, portfolioProjects, recordTags, clientAccounts,
+    relationships, tokens, recentRuns, portfolioProjects, recordTags, clientAccounts, verifiedRuns,
   ] = await Promise.all([
     db.select().from(s.settings).where(eq(s.settings.id, 1)),
     db.select().from(s.businesses).orderBy(asc(s.businesses.sortOrder)),
@@ -82,6 +83,15 @@ export async function loadSnapshot() {
     }).from(s.portfolioProjects).orderBy(asc(s.portfolioProjects.createdAt), asc(s.portfolioProjects.id)),
     db.select().from(s.recordTags),
     db.select({ id: s.aiClientAccounts.id, clientId: s.aiClientAccounts.clientId, name: s.aiClientAccounts.name, email: s.aiClientAccounts.email, plan: s.aiClientAccounts.plan, fee: s.aiClientAccounts.fee, connected: s.aiClientAccounts.connected, write: s.aiClientAccounts.write }).from(s.aiClientAccounts).orderBy(asc(s.aiClientAccounts.name)),
+    db.selectDistinctOn([s.routineRuns.routineId], {
+      routineId: s.routineRuns.routineId, startedAt: s.routineRuns.startedAt, source: s.routineRuns.triggerSource,
+      outcome: s.routineRuns.outcome, status: s.routineRuns.status,
+    }).from(s.routineRuns).innerJoin(s.routines, and(
+      eq(s.routines.id, s.routineRuns.routineId), eq(s.routines.clientId, s.routineRuns.clientId),
+      sql`${s.routines.accountId} IS NOT DISTINCT FROM ${s.routineRuns.accountId}`,
+    )).where(and(inArray(s.routineRuns.triggerSource, ['runner', 'github']), ne(s.routineRuns.status, 'running')))
+      .orderBy(asc(s.routineRuns.routineId), desc(s.routineRuns.startedAt)),
+
   ])
   const st = settingsRows[0]
   const mode: Mode = st?.mode ?? 'live'
@@ -94,6 +104,7 @@ export async function loadSnapshot() {
     mrr: b.mrr, customers: b.customers, ageDays: b.ageDays, budget: b.budget, costs: b.costs, costsBasis: b.costsBasis, progress: b.progress,
     founderHours: b.founderHours, growth: b.growth, eng: b.eng, sim: b.sim, sourceRunId: b.sourceRunId, createdAt: b.createdAt.toISOString(),
   }) as Business & { createdAt: string }
+  const verified = new Map(verifiedRuns.map((run) => [run.routineId, run]))
   const lastRunOf = (routineId: string) => routineRuns.find((r) => r.routineId === routineId)?.startedAt
   const runsByRoutine = new Map<string, number>()
   for (const r of recentRuns) runsByRoutine.set(r.routineId, (runsByRoutine.get(r.routineId) ?? 0) + 1)
@@ -137,7 +148,10 @@ export async function loadSnapshot() {
       const row = { ...clean<RoutineRow>(r), spec: getRoutineSpec(r), nextDueAt: r.nextDueAt?.toISOString(), lastRunAt: r.lastRunAt?.toISOString() }
       if (!live) return row
       const last = lastRunOf(r.id)
-      return { ...row, lastRun: last ? last.toISOString() : null }
+      const run = verified.get(r.id)
+      const lastVerifiedRun = run && (run.source === 'runner' || run.source === 'github')
+        ? { at: run.startedAt.toISOString(), source: run.source, outcome: run.outcome ?? run.status } : undefined
+      return { ...row, lastRun: last ? last.toISOString() : null, lastVerifiedRun }
     }),
     /** Every built-in template with its state, for onboarding and the template pickers. */
     library: {

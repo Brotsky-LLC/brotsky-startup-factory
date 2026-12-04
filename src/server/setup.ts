@@ -12,7 +12,7 @@ import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import * as s from '@/db/schema'
 import { STAGES, type Autonomy, type EntityKind, type Stage } from '@/data/core'
 import type { ClientId } from '@/data/control'
-import { audit, bump, logActivity, notify, quiet, uid, type Result, type Tx } from './engine'
+import { audit, bump, ensureBusinessReview, logActivity, notify, quiet, uid, type Result, type Tx } from './engine'
 
 const ok = <T,>(toasts: Result['toasts'] = [], data?: T): Result<T> => ({ ok: true, toasts, data })
 const fail = (text: string): Result<never> => ({ ok: false, toasts: [{ text, tone: 'warning' }] })
@@ -163,6 +163,8 @@ export async function acceptRecord(t: Tx, kind: ReviewKind, id: string): Promise
   const table = TABLE[kind]
   await t.update(table).set({ review: 'accepted' } as never).where(eq(table.id, id))
   if (kind === 'business') await t.update(s.businesses).set({ stageSince: new Date() }).where(eq(s.businesses.id, id))
+  if (kind === 'business' && row.kind !== 'proposed') await ensureBusinessReview(t, { id, kind: 'business', name: nameOf(kind, row) })
+  if (kind === 'entity' && row.kind === 'external') await ensureBusinessReview(t, { id, kind: 'external', name: nameOf(kind, row) })
   await audit(t, { actor: 'founder', kind: 'decision', text: `Founder accepted ${LABEL[kind]} “${nameOf(kind, row)}” proposed by ${row.source}${row.sourceRunId ? ` in run ${row.sourceRunId}` : ''}` })
   await bump(t)
   return ok()

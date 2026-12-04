@@ -4,11 +4,13 @@ import 'server-only'
  * reports status while it works and closes each run with finish_run. This module holds the
  * scheduling side: due times, leases, abandoned runs and what check_in returns.
  */
-import { and, desc, eq, inArray, lt, ne, or, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm'
 import * as s from '@/db/schema'
 import * as E from '@/server/engine'
 import type { Tx } from '@/server/engine'
 import { describeCadence, firstDue, nextSlot, parseSchedule, scheduleTimeZone } from '@/lib/cadence'
+import { dueBusinessChecks, nextBusinessCheck } from '@/lib/business-routine'
+import type { PullRequestEvent } from '@/lib/pr-event'
 import { getRoutineSpec } from '@/data/control'
 
 type RoutineRow = typeof s.routines.$inferSelect
@@ -54,10 +56,10 @@ export async function sweepLeases(t: Tx, now = new Date()) {
 /** Fills in the next due time for routines that do not have one yet (new, re-enabled or rescheduled). */
 export async function ensureDueTimes(t: Tx, routines: RoutineRow[], settingsTz: string, now = new Date()) {
   for (const r of routines) {
-    if (r.nextDueAt) continue
+    if (r.nextDueAt || r.id === 'r-pr') continue
     const cadence = parseSchedule(r.schedule)
     if (cadence.kind === 'once' && r.lastOutcome === 'done') continue
-    const due = firstDue(cadence, now, timeZoneOf(r, settingsTz))
+    const due = r.businessChecksActive && r.businessChecks ? nextBusinessCheck(r.businessChecks) : firstDue(cadence, now, timeZoneOf(r, settingsTz))
     if (!due) continue
     r.nextDueAt = due
     await t.update(s.routines).set({ nextDueAt: due }).where(eq(s.routines.id, r.id))
@@ -98,13 +100,13 @@ function runView(r: RunRow, names: Map<string, string>) {
 }
 
 /** What check_in answers: the runner's own open runs, the routines due now, and what comes next. */
-export async function checkIn(t: Tx, client: ClientRow, account: { id: string; name: string } | undefined, now = new Date()) {
+export async function checkIn(t: Tx, client: ClientRow, account: { id: string; name: string } | undefined, now = new Date(), routineIds?: string[]) {
   const accountId = account?.id ?? null
   const [st] = await t.select().from(s.settings).where(eq(s.settings.id, 1))
   const tz = st?.timeZone || 'UTC'
   await sweepLeases(t, now)
   const all = await t.select().from(s.routines).where(and(eq(s.routines.state, 'adopted'), eq(s.routines.enabled, true)))
-  const mine = all.filter((r) => runsHere(r, client.id, accountId, Boolean(st?.onboardedAt)))
+  const mine = all.filter((r) => runsHere(r, client.id, accountId, Boolean(st?.onboardedAt)) && (!routineIds || routineIds.includes(r.id)))
   await ensureDueTimes(t, mine, tz, now)
   const ids = mine.map((r) => r.id)
   const clients = await t.select({ id: s.aiClients.id, name: s.aiClients.name }).from(s.aiClients)
@@ -116,17 +118,23 @@ export async function checkIn(t: Tx, client: ClientRow, account: { id: string; n
   const lastRuns = (id: string) => history.filter((h) => h.routineId === id).slice(0, 3).map((h) => runView(h, names))
   const byId = new Map(mine.map((r) => [r.id, r]))
 
-  const ownOpen = open.filter((r) => r.clientId === client.id && (r.accountId ?? null) === accountId)
+  const ownOpen = open.filter((r) => r.routineId !== 'r-pr' && r.clientId === client.id && (r.accountId ?? null) === accountId)
   const elsewhere = open.filter((r) => !ownOpen.includes(r))
   const busy = new Set(open.map((r) => r.routineId))
+  const openChecks = (run: RunRow) => {
+    const routine = byId.get(run.routineId)
+    const checks = routine?.businessChecksActive && routine.businessChecks
+    if (!checks) return {}
+    return { due_checks: dueBusinessChecks(checks, run.startedAt).map(({ id, name, dueAt, instructions }) => ({ check_id: id, name, scheduled_for: dueAt, instructions })) }
+  }
   const due = mine
-    .filter((r) => r.nextDueAt && r.nextDueAt.getTime() <= now.getTime() && !busy.has(r.id))
+    .filter((r) => r.id !== 'r-pr' && r.nextDueAt && r.nextDueAt.getTime() <= now.getTime() && !busy.has(r.id))
     .sort((a, b) => b.priority - a.priority || a.nextDueAt!.getTime() - b.nextDueAt!.getTime())
   const upcoming = mine
-    .filter((r) => !busy.has(r.id) && !due.includes(r))
+    .filter((r) => r.id !== 'r-pr' && !busy.has(r.id) && !due.includes(r))
     .sort((a, b) => (a.nextDueAt?.getTime() ?? Infinity) - (b.nextDueAt?.getTime() ?? Infinity))
 
-  await t.insert(s.runnerCheckins).values({ clientId: client.id, accountId, at: now, dueCount: due.length, openCount: ownOpen.length })
+  await t.insert(s.runnerCheckins).values({ clientId: client.id, accountId, at: now, routineIds: routineIds ?? null, dueCount: due.length, openCount: ownOpen.length })
   return {
     status: 'go' as const,
     runner: { client: client.name, account: account?.name ?? null },
@@ -134,37 +142,46 @@ export async function checkIn(t: Tx, client: ClientRow, account: { id: string; n
     max_routines_this_wake: MAX_ROUTINES_PER_WAKE,
     your_open_runs: ownOpen.map((r) => ({
       run_id: r.id, routine_id: r.routineId, routine: byId.get(r.routineId)?.name ?? r.routineId, state: r.state, current_step: r.currentStep,
-      blocked_on: r.blockedOn, needs: r.needs, started_at: iso(r.startedAt), last_update: iso(r.statusAt), claim_expires_at: iso(r.leaseExpiresAt),
+      blocked_on: r.blockedOn, needs: r.needs, started_at: iso(r.startedAt), last_update: iso(r.statusAt), claim_expires_at: iso(r.leaseExpiresAt), ...openChecks(r),
     })),
     due: due.map((r) => {
       const spec = getRoutineSpec(r)
       return {
-        routine_id: r.id, name: r.name, purpose: spec?.writes ?? null, schedule: describeCadence(parseSchedule(r.schedule)),
+        routine_id: r.id, name: r.name, purpose: spec?.writes ?? null, schedule: r.businessChecksActive ? 'Business check schedules' : describeCadence(parseSchedule(r.schedule)),
         condition: r.condition && r.condition !== 'Always' ? r.condition : null,
         due_at: iso(r.nextDueAt), overdue_minutes: Math.max(0, Math.round((now.getTime() - r.nextDueAt!.getTime()) / 60_000)),
         priority: r.priority, last_runs: lastRuns(r.id),
+        ...(r.businessChecksActive && r.businessChecks && { due_checks: dueBusinessChecks(r.businessChecks, now).map((check) => check.name) }),
       }
     }),
     running_elsewhere: elsewhere.map((r) => ({ routine_id: r.routineId, routine: byId.get(r.routineId)?.name ?? r.routineId, by: names.get(r.clientId) ?? r.clientId, state: r.state, since: iso(r.startedAt) })),
-    upcoming: upcoming.map((r) => ({ routine_id: r.id, name: r.name, schedule: describeCadence(parseSchedule(r.schedule)), next_due_at: iso(r.nextDueAt), last_run: lastRuns(r.id)[0] ?? null })),
+    upcoming: upcoming.map((r) => ({ routine_id: r.id, name: r.name, schedule: r.businessChecksActive ? 'Business check schedules' : describeCadence(parseSchedule(r.schedule)), next_due_at: iso(r.nextDueAt), last_run: lastRuns(r.id)[0] ?? null })),
     next_steps: [
       ownOpen.length ? 'First finish or update your open runs (set_run_status, then finish_run) using their run_id.' : null,
       due.length
-        ? `Then take up to ${MAX_ROUTINES_PER_WAKE} due routines, highest first. For each: decide from last_runs whether it is worth running now; call start_run with its routine_id to claim it (skip it if start_run answers stop); report progress with set_run_status; close it with finish_run (outcome done, skipped, failed or partial, and a next_note).`
+        ? `Then take up to ${MAX_ROUTINES_PER_WAKE} due routines, highest first. For each: decide from last_runs whether it is worth running now; call start_run with its routine_id and from_runner: true to claim it (skip it if start_run answers stop); report progress with set_run_status; close it with finish_run (outcome done, skipped, failed or partial, and a next_note).`
         : 'Nothing is due. End here.',
     ].filter(Boolean),
   }
 }
 
 /** True when the routine has an open run (any client). Callers hold the routine row lock. */
-export async function openRunOf(t: Tx, routineId: string) {
-  const [run] = await t.select().from(s.routineRuns).where(and(eq(s.routineRuns.routineId, routineId), eq(s.routineRuns.status, 'running'))).limit(1)
+export async function openRunOf(t: Tx, routineId: string, event?: PullRequestEvent) {
+  const scope = event
+    ? sql`(${s.routineRuns.prEvent} IS NULL OR
+      (${s.routineRuns.prEvent}->>'repository' = ${event.repository} AND ${s.routineRuns.prEvent}->>'number' = ${String(event.number)}))`
+    : routineId === 'r-pr' ? undefined : isNull(s.routineRuns.prEvent)
+  const [run] = await t.select().from(s.routineRuns).where(and(eq(s.routineRuns.routineId, routineId), eq(s.routineRuns.status, 'running'), scope)).limit(1)
   return run
 }
 
 /** The last ended run, so start_run can hand the AI the previous summary and note. */
-export async function previousRun(t: Tx, routineId: string) {
-  const [run] = await t.select().from(s.routineRuns).where(and(eq(s.routineRuns.routineId, routineId), or(eq(s.routineRuns.status, 'finished'), eq(s.routineRuns.status, 'abandoned'), eq(s.routineRuns.status, 'stopped')))).orderBy(desc(s.routineRuns.startedAt)).limit(1)
+export async function previousRun(t: Tx, routineId: string, event?: PullRequestEvent) {
+  const [run] = await t.select().from(s.routineRuns).where(and(eq(s.routineRuns.routineId, routineId), event ? sql`(
+    ${s.routineRuns.prEvent}->>'repository' = ${event.repository}
+    AND ${s.routineRuns.prEvent}->>'number' = ${String(event.number)}
+    AND ${s.routineRuns.prEvent}->>'head_sha' = ${event.head_sha}
+  )` : isNull(s.routineRuns.prEvent), or(eq(s.routineRuns.status, 'finished'), eq(s.routineRuns.status, 'abandoned'), eq(s.routineRuns.status, 'stopped')))).orderBy(desc(s.routineRuns.startedAt)).limit(1)
   return run ? { started_at: iso(run.startedAt), finished_at: iso(run.finishedAt), by: run.clientId, outcome: run.outcome, summary: run.summary, next_note: run.nextNote } : null
 }
 
