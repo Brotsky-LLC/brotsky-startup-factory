@@ -1,0 +1,45 @@
+name: Database release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  production-build:
+    name: Build and migrate against Postgres
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: factory
+          POSTGRES_PASSWORD: factory
+          POSTGRES_DB: factory
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U factory -d factory"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://factory:factory@127.0.0.1:5432/factory
+      DATABASE_URL_UNPOOLED: postgres://factory:factory@127.0.0.1:5432/factory
+      NEXT_TELEMETRY_DISABLED: '1'
+      VERCEL_ENV: production
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Run the Vercel build command
+        run: bash scripts/vercel-build.sh
+      - name: Verify the migration can run again
+        run: npm run db:migrate
