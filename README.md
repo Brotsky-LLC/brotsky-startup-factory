@@ -81,6 +81,15 @@ Without both keys the app fails closed: every page answers `503` with an explana
 
 The signed-in user's Clerk ID is recorded in the audit log for every founder action and on records entered by hand.
 
+### Admins and members
+
+Admins can do everything. Members can work in the app but cannot change settings, guardrails or approval policies, connect or change AI clients and tokens, decide approvals, use the emergency stop, or accept and delete AI-created records. The server enforces this; the UI hides those controls from members and shows the role under the user's name.
+
+- List admins in `FACTORY_ADMINS`, comma-separated: verified email addresses or Clerk user IDs.
+- Or set a user's **public metadata** in the Clerk dashboard to `{"role": "admin"}` (or `{"role": "member"}`). Metadata wins over the list.
+- While `FACTORY_ADMINS` is unset, every signed-in user is an admin, so a one-person factory needs nothing. Set it before you invite anyone.
+- With `FACTORY_AUTH=off` the local user is an admin.
+
 ## Onboarding
 
 1. **Company.** Your company name and your name. These are the only place the app gets them from.

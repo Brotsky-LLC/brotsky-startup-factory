@@ -3,6 +3,7 @@ import * as React from 'react'
 import { usePathname, useRouter } from 'next/navigation'
 import { fromSnapshot, useStore, type Route } from '@/store'
 import type { Snapshot } from '@/server/snapshot'
+import type { Role } from '@/lib/roles'
 import { setPrefAction, setTimeZoneAction } from '@/app/actions'
 import type { RealtimeConfig } from '@/server/realtime'
 import { LiveUpdates, realtimeLive } from '@/components/LiveUpdates'
@@ -19,7 +20,7 @@ function routeFromPath(path: string): Route {
  * advances simulated runs on the server. Changes made elsewhere (other tabs, MCP, the database itself)
  * arrive through Neon Realtime (LiveUpdates) when it is set up, and through the tick loop otherwise.
  */
-export function StoreProvider({ snapshot, prefs, mcpUrl, publicMcpUrl = null, auth = false, realtime = null, children }: { auth?: boolean; realtime?: RealtimeConfig | null; snapshot: Snapshot; prefs: { theme?: "light" | "dark"; scenario: "actual" | "sim"; simOpen: boolean }; mcpUrl: string; publicMcpUrl?: string | null; children: React.ReactNode }) {
+export function StoreProvider({ snapshot, prefs, mcpUrl, publicMcpUrl = null, auth = false, role = 'admin', realtime = null, children }: { auth?: boolean; role?: Role; realtime?: RealtimeConfig | null; snapshot: Snapshot; prefs: { theme?: "light" | "dark"; scenario: "actual" | "sim"; simOpen: boolean }; mcpUrl: string; publicMcpUrl?: string | null; children: React.ReactNode }) {
   const router = useRouter()
   const pathname = usePathname()
   const route = routeFromPath(pathname)
@@ -31,7 +32,7 @@ export function StoreProvider({ snapshot, prefs, mcpUrl, publicMcpUrl = null, au
     // On a client-side move between layouts (onboarding and the app) the store is already live and
     // other components are subscribed; the layout effect below swaps in the new snapshot instead.
     if (typeof window === 'undefined' || !useStore.getState().hydrated) useStore.setState({
-      ...fromSnapshot(snapshot), route, mcpUrl, publicMcpUrl, auth, hydrated: true,
+      ...fromSnapshot(snapshot), route, mcpUrl, publicMcpUrl, auth, role, hydrated: true,
       // Always set every seeded UI field: on the server this store is shared between requests.
       scenario: prefs.scenario, simOpen: prefs.simOpen, theme: prefs.theme ?? 'dark',
       _router: { push: (href: string) => router.push(href), refresh: () => router.refresh() },
@@ -40,8 +41,8 @@ export function StoreProvider({ snapshot, prefs, mcpUrl, publicMcpUrl = null, au
 
   // New snapshot after router.refresh(): replace the data, keep UI state.
   React.useLayoutEffect(() => {
-    useStore.setState({ ...fromSnapshot(snapshot), mcpUrl, publicMcpUrl, auth, _router: { push: (href: string) => router.push(href), refresh: () => router.refresh() } })
-  }, [snapshot, mcpUrl, publicMcpUrl, auth, router])
+    useStore.setState({ ...fromSnapshot(snapshot), mcpUrl, publicMcpUrl, auth, role, _router: { push: (href: string) => router.push(href), refresh: () => router.refresh() } })
+  }, [snapshot, mcpUrl, publicMcpUrl, auth, role, router])
 
   React.useLayoutEffect(() => {
     const cur = useStore.getState().route

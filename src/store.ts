@@ -7,6 +7,7 @@
  * - Actions call server actions, show the toasts they return, then refresh.
  * - UI-only state (palette, panels, focus ids, scope, toasts) stays here.
  */
+import type { Role } from '@/lib/roles'
 import { useSyncExternalStore } from 'react'
 import { createStore } from 'zustand/vanilla'
 import type { Stage, Business } from '@/data/core'
@@ -88,6 +89,8 @@ interface UI {
   publicMcpUrl: string | null
   /** True when Clerk protects the app (the sidebar then shows the signed-in user). */
   auth: boolean
+  /** The signed-in user's role. The server enforces it; the UI hides what a member cannot do. */
+  role: Role
 }
 
 interface Actions {
@@ -185,7 +188,7 @@ const api = createStore<State>()((set, get) => {
 
     // UI
     route: { page: 'command-center' }, scope: 'all', scenario: 'actual', theme: 'dark', collapsed: false, paletteOpen: false, assistantOpen: false, mobileNav: false,
-    selectedOppId: null, focusApprovalId: null, focusNodeId: null, toasts: [], simOpen: true, speed: 1, hydrated: false, mcpUrl: '/api/mcp', publicMcpUrl: null, auth: false,
+    selectedOppId: null, focusApprovalId: null, focusNodeId: null, toasts: [], simOpen: true, speed: 1, hydrated: false, mcpUrl: '/api/mcp', publicMcpUrl: null, auth: false, role: 'admin',
 
     _router: { push: () => {}, refresh: () => {} },
     nav: (page, bizId) => {
@@ -301,3 +304,6 @@ useStore.subscribe = api.subscribe
 
 export const useBiz = (id?: string) => useStore((s) => s.businesses.find((b) => b.id === id))
 export const agentName = (id: string) => (id === 'founder' ? 'Founder' : useStore.getState().agents.find((a) => a.id === id)?.role ?? id)
+
+/** True for admins (see src/lib/roles.ts). */
+export const useIsAdmin = () => useStore((s) => s.role === 'admin')

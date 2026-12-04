@@ -16,7 +16,7 @@ import { STAGE_PHASE, type Business } from '@/data/core'
 import { requestedMonthlyBudget } from '@/data/misc'
 import { autonomyScore, bizCost, hasHistory, isCommercial, isOperating, series, simCustomers, simMrr, totals } from '@/lib/metrics'
 import { cn, num, usd } from '@/lib/utils'
-import { useStore } from '@/store'
+import { useIsAdmin, useStore } from '@/store'
 import { InlineMarkdown, Markdown } from '@/components/markdown'
 
 export const useScoped = () => {
@@ -576,6 +576,7 @@ export function ExecutiveBriefing() {
 
 export function Approvals() {
   const { approvals, decideApproval, focusApprovalId, set, policies, updatePolicy, agents, updateAgent, audit, emergencyStop, toggleEmergency, scope } = useStore()
+  const isAdmin = useIsAdmin()
   const [filter, setFilter] = React.useState<'pending' | 'decided'>('pending')
   const list = approvals.filter((a) => (filter === 'pending' ? a.status === 'pending' : a.status !== 'pending')).filter((a) => scope === 'all' || a.biz === scope || a.biz === 'portfolio')
   const [selId, setSelId] = React.useState<string | null>(focusApprovalId)
@@ -596,7 +597,7 @@ export function Approvals() {
   return (
     <>
       <PageHeader title="Approval" accent="Center" desc="Strategic decisions and actions that need your authorization. Routine work is delegated by policy so this inbox stays short.">
-        <Button variant={emergencyStop ? 'destructive' : 'destructive-outline'} size="sm" onClick={toggleEmergency}><OctagonX />{emergencyStop ? 'Release emergency stop' : 'Emergency stop'}</Button>
+        {isAdmin && <Button variant={emergencyStop ? 'destructive' : 'destructive-outline'} size="sm" onClick={toggleEmergency}><OctagonX />{emergencyStop ? 'Release emergency stop' : 'Emergency stop'}</Button>}
       </PageHeader>
       <div className="mb-4 grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-border lg:grid-cols-4">
         <Stat label="Waiting for you" value={pendingCount} tone={pendingCount ? 'warning' : undefined} sub="Meaningful decisions only" />
@@ -655,17 +656,17 @@ export function Approvals() {
                         <Button type="submit">Send to agent</Button><Button type="button" variant="ghost" onClick={() => setMode(null)}>Cancel</Button>
                       </form>
                     )}
-                    <div className="flex flex-wrap items-center gap-2">
+                    {!isAdmin ? <p className="text-[12.5px] text-muted-foreground">Only an admin can decide approvals.</p> : <div className="flex flex-wrap items-center gap-2">
                       <Button variant="success" onClick={() => decideApproval(sel.id, 'approved')}><Check />Approve</Button>
                       <Button variant="destructive-outline" onClick={() => decideApproval(sel.id, 'rejected')}><X />Reject</Button>
                       <Button variant="outline" onClick={() => setMode('modify')}><Pencil />Modify</Button>
                       <Button variant="outline" onClick={() => decideApproval(sel.id, 'deferred')}><Clock />Defer</Button>
                       <Button variant="outline" onClick={() => setMode('info')}><MessageCircleQuestion />Request information</Button>
                       <Button variant="ghost" className="ml-auto" onClick={makeRoutine}><ShieldCheck />Make this routine</Button>
-                    </div>
+                    </div>}
                   </div>
                 ) : (
-                  <div className="flex flex-wrap items-center gap-2 border-t border-border p-3.5 text-[12.5px]"><Badge variant={sel.status === 'approved' || sel.status === 'modified' ? 'success' : sel.status === 'rejected' ? 'danger' : 'default'}>{sel.status.replace('-', ' ')}</Badge><span className="text-muted-foreground">Recorded in the audit trail.</span>{(sel.status === 'deferred' || sel.status === 'info-requested') && <Button variant="outline" size="xs" className="ml-auto" onClick={() => decideApproval(sel.id, 'pending')}>Reopen</Button>}</div>
+                  <div className="flex flex-wrap items-center gap-2 border-t border-border p-3.5 text-[12.5px]"><Badge variant={sel.status === 'approved' || sel.status === 'modified' ? 'success' : sel.status === 'rejected' ? 'danger' : 'default'}>{sel.status.replace('-', ' ')}</Badge><span className="text-muted-foreground">Recorded in the audit trail.</span>{isAdmin && (sel.status === 'deferred' || sel.status === 'info-requested') && <Button variant="outline" size="xs" className="ml-auto" onClick={() => decideApproval(sel.id, 'pending')}>Reopen</Button>}</div>
                 )}
               </Card>
             ) : <Empty title="Select a request" />}
@@ -676,9 +677,9 @@ export function Approvals() {
             <CardHeader><CardTitle><ShieldCheck />Reusable approval policies</CardTitle><span className="text-[11.5px] text-muted-foreground">Routine decisions become autonomous here. “Make this routine” on any request adds one.</span></CardHeader>
             {policies.map((p) => (
               <div key={p.id} className="flex flex-wrap items-center gap-3 border-b border-border px-3.5 py-3 last:border-0">
-                <Switch checked={p.enabled} disabled={p.locked} onCheckedChange={(v) => updatePolicy(p.id, { enabled: v })} aria-label={`Enable ${p.name}`} />
+                <Switch checked={p.enabled} disabled={p.locked || !isAdmin} onCheckedChange={(v) => updatePolicy(p.id, { enabled: v })} aria-label={`Enable ${p.name}`} />
                 <div className="min-w-0 flex-1 basis-64"><div className="flex items-center gap-2 text-[12.5px] font-medium">{p.name}{p.locked && <Badge variant="danger">Cannot be delegated</Badge>}</div><p className="text-xs text-muted-foreground">{p.rule}</p></div>
-                {p.limit !== undefined && <div className="flex items-center gap-1.5 text-xs text-muted-foreground"><span>Limit</span><Input id={`limit-${p.id}`} aria-label="Policy limit" type="number" className="h-7 w-20" value={p.limit} onChange={(e) => updatePolicy(p.id, { limit: Number(e.target.value) })} /><span>{p.unit}</span></div>}
+                {p.limit !== undefined && <div className="flex items-center gap-1.5 text-xs text-muted-foreground"><span>Limit</span><Input id={`limit-${p.id}`} aria-label="Policy limit" type="number" className="h-7 w-20" disabled={!isAdmin} value={p.limit} onChange={(e) => updatePolicy(p.id, { limit: Number(e.target.value) })} /><span>{p.unit}</span></div>}
                 <span className="num w-28 text-right font-mono text-[11.5px] text-muted-foreground">{p.handled} handled</span>
               </div>
             ))}
@@ -724,6 +725,7 @@ export function ActivityFeed({ bizId, limit }: { bizId?: string; limit?: number 
 
 export function Activity() {
   const { activity, scope, emergencyStop, toggleEmergency, routines, updateRoutine } = useStore()
+  const isAdmin = useIsAdmin()
   const [kind, setKind] = React.useState('all')
   const [agent, setAgent] = React.useState('all')
   const list = activity.filter((a) => (scope === 'all' || a.biz === scope) && (kind === 'all' || a.kind === kind) && (agent === 'all' || a.agentId === agent))
@@ -751,7 +753,7 @@ export function Activity() {
             <CardHeader><CardTitle>Pause automated workflows</CardTitle></CardHeader>
             <CardContent className="space-y-3">
               <p className="text-xs text-muted-foreground">Emergency stop halts every agent, routine and running workflow at once. Individual routines can be paused below.</p>
-              <Button variant={emergencyStop ? 'destructive' : 'destructive-outline'} size="sm" onClick={toggleEmergency}><OctagonX />{emergencyStop ? 'Release emergency stop' : 'Emergency stop'}</Button>
+              {isAdmin && <Button variant={emergencyStop ? 'destructive' : 'destructive-outline'} size="sm" onClick={toggleEmergency}><OctagonX />{emergencyStop ? 'Release emergency stop' : 'Emergency stop'}</Button>}
             </CardContent>
             {routines.map((r) => (
               <div key={r.id} className="flex items-center gap-2.5 border-t border-border px-3.5 py-2"><Switch checked={r.enabled && !emergencyStop} disabled={emergencyStop} onCheckedChange={(v) => updateRoutine(r.id, { enabled: v })} aria-label={`Enable ${r.name}`} /><div className="min-w-0"><div className="truncate text-[12.5px]">{r.name}</div><div className="truncate text-[11px] text-muted-foreground">{r.schedule}</div></div></div>
