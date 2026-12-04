@@ -235,8 +235,13 @@ function Metric({ label, value, sub, basis, tone, onClick }: { label: string; va
 function ProfitCell({ b, sim }: { b: Business; sim: boolean }) {
   const cost = bizCost(b)
   if (b.kind === 'internal') return <span className="text-muted-foreground">{b.internalSavingsHrs != null ? `${b.internalSavingsHrs} h saved / mo` : 'Internal value'}</span>
-  if (sim && isCommercial(b) && cost !== null) return <span className={cn('num font-mono', simMrr(b) - cost >= 0 ? 'text-success' : 'text-danger')}>{usd(simMrr(b) - Math.round(cost * 1.25))}</span>
-  if (b.revenueConnected && cost !== null) return <span className="num font-mono">{usd((b.mrr ?? 0) - cost)}</span>
+  if (sim && isCommercial(b) && cost !== null) {
+    // The simulated scenario grows costs 1.25x; colour the same signed amount that is shown.
+    const profit = simMrr(b) - Math.round(cost * 1.25)
+    return <span className={cn('num font-mono', profit >= 0 ? 'text-success' : 'text-danger')}>{usd(profit)}</span>
+  }
+  // A connected source without a recorded MRR is unknown revenue, not zero.
+  if (b.revenueConnected && b.mrr != null && cost !== null) return <span className="num font-mono">{usd(b.mrr - cost)}</span>
   return <span className="text-muted-foreground">—</span>
 }
 
@@ -281,7 +286,7 @@ function PortfolioSummary({ rows, sim }: { rows: Business[]; sim: boolean }) {
                 </span>
                 <span className="flex shrink-0 flex-col items-end gap-1 text-[11.5px]">
                   <RevenueCell b={b} />
-                  <span className="num font-mono text-muted-foreground">{cost === null ? 'No costs' : `${usd(cost)} / mo`}</span>
+                  <span className="num font-mono text-muted-foreground">{cost === null ? 'Costs unrecorded' : `${usd(cost)} / mo`}</span>
                 </span>
                 <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
               </button>
