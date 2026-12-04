@@ -73,6 +73,30 @@ async function readPublic(ctx: Ctx, repo: string): Promise<RepoOutcome> {
   return out
 }
 
+const CHECK_DETAIL: Record<RepoHealth['checks'], string> = { passing: 'checks passing', failing: 'checks failing', pending: 'checks running', none: 'no check runs reported', unreadable: 'checks not readable' }
+
+/**
+ * One phrase for default-branch checks across repositories. "Passing" is said only of repositories whose
+ * check runs were read and all succeeded; an empty check-run list is reported as no checks, never as passing.
+ */
+export function summarizeChecks(good: Pick<RepoHealth, 'checks'>[]): string {
+  const n = good.length
+  const count = (c: RepoHealth['checks']) => good.filter((r) => r.checks === c).length
+  const failing = count('failing'), pending = count('pending'), passing = count('passing'), none = count('none'), unreadable = count('unreadable')
+  if (failing === n) return `${plural(n, 'repo')} failing checks`
+  if (pending === n) return 'checks running'
+  if (passing === n) return 'default branch checks passing'
+  if (none === n) return 'no checks reported'
+  if (unreadable === n) return 'checks not readable'
+  const parts: string[] = []
+  if (failing) parts.push(`${plural(failing, 'repo')} failing checks`)
+  if (pending) parts.push(`checks running in ${pending} of ${n}`)
+  if (passing) parts.push(`checks passing in ${passing} of ${n}`)
+  if (none) parts.push(`no checks reported in ${none} of ${n}`)
+  if (unreadable) parts.push(`checks not readable in ${unreadable} of ${n}`)
+  return parts.join(' · ')
+}
+
 export async function github(biz: BusinessConfig, ctx: Ctx): Promise<IntegrationResult> {
   const cfg = biz.github!
   const cred = credential('github', cfg.credential, ctx.env)
@@ -94,10 +118,12 @@ export async function github(biz: BusinessConfig, ctx: Ctx): Promise<Integration
   const failingRepos = good.filter((r) => r.checks === 'failing')
   const stale = good.reduce((s, r) => s + r.stale, 0)
   const unreadable = good.filter((r) => r.checks === 'unreadable')
-  const checks = failingRepos.length ? `${plural(failingRepos.length, 'repo')} failing checks` : good.every((r) => r.checks === 'passing' || r.checks === 'none') ? 'default branch checks passing' : good.some((r) => r.checks === 'pending') ? 'checks running' : 'checks not readable'
-  const attention = failingRepos.length > 0 || bad.length > 0 || good.some((r) => r.archived)
+  const unchecked = good.filter((r) => r.checks === 'none')
+  const checks = summarizeChecks(good)
+  // Only verified passing (or running) checks count as healthy: no check runs, or unreadable ones, are not proof of a green branch.
+  const attention = failingRepos.length > 0 || unchecked.length > 0 || unreadable.length > 0 || bad.length > 0 || good.some((r) => r.archived)
   const details = [
-    ...good.map((r) => `${r.repo}: ${r.open}${r.more ? '+' : ''} open (${r.drafts} draft, ${r.stale} idle > ${STALE_DAYS}d) · checks ${r.checks}${r.failing ? ` (${r.failing} failing)` : ''}${r.archived ? ' · archived' : ''}`),
+    ...good.map((r) => `${r.repo}: ${r.open}${r.more ? '+' : ''} open (${r.drafts} draft, ${r.stale} idle > ${STALE_DAYS}d) · ${CHECK_DETAIL[r.checks]}${r.failing ? ` (${r.failing} failing)` : ''}${r.archived ? ' · archived' : ''}`),
     ...bad.map(badLine),
     mode,
   ]
@@ -108,7 +134,8 @@ export async function github(biz: BusinessConfig, ctx: Ctx): Promise<Integration
     details, sourceAt: pushed, link: good.length === 1 ? `${good[0].url}/pulls` : first,
     nextStep: bad.length ? badStep(bad[0])
       : failingRepos.length ? `Open ${failingRepos[0].repo} and fix the failing checks on ${failingRepos.length === 1 ? 'its' : 'each'} default branch.`
-        : unreadable.length ? `Give ${cred.name} read access to Checks to see CI status.` : null,
+        : unreadable.length ? (token ? `Give ${cred.name} read access to Checks to see CI status.` : `Refresh later; check runs for ${unreadable[0].repo} could not be read.`)
+          : unchecked.length ? `No check runs are reported on the default branch of ${unchecked.map((r) => r.repo).join(', ')}. Add CI that reports GitHub checks to verify it.` : null,
   })
   // A reused public result is as fresh as its oldest read, not as this page load.
   if (!token) out.checkedAt = good.map((r) => r.readAt).sort()[0]
