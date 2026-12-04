@@ -13,6 +13,7 @@ import { z } from 'zod/v4'
 import { db, type Tx } from '@/db'
 export type { Tx }
 import * as s from '@/db/schema'
+import { applyRoutineAction, isInvalid } from '@/server/routine-admin'
 import type { RunLog, RunTaskState } from '@/db/schema'
 import { PROJECT_STATUSES, STAGES, STAGE_PHASE, TAG_RECORD_KINDS, validReviewMilestoneDays, type Business, type ProjectSubject, type Stage, type TagRecordKind } from '@/data/core'
 import type { OppStatus } from '@/data/opportunities'
@@ -51,6 +52,14 @@ async function clock(t: Tx) {
   try { return new Date().toLocaleTimeString('en-US', { hour12: false, timeZone }) } catch { return new Date().toLocaleTimeString('en-US', { hour12: false }) }
 }
 const hhmm = async (t: Tx) => (await clock(t)).slice(0, 5)
+
+/**
+ * Keeps this transaction's writes from moving settings.version through the change-feed trigger
+ * (drizzle/0013). For bookkeeping that open pages already learn about another way.
+ */
+export async function quiet(t: Tx) {
+  await t.execute(sql`select set_config('bsf.quiet', 'on', true)`)
+}
 
 export async function bump(t: Tx) {
   await t.update(s.settings).set({ version: sql`${s.settings.version} + 1`, updatedAt: new Date() }).where(eq(s.settings.id, 1))
@@ -167,6 +176,8 @@ async function onRunDone(t: Tx, run: RunRow) {
  * Skips runs stepped less than `minGapMs` ago so several open tabs do not speed the simulation up.
  */
 export async function tick(t: Tx, minGapMs = 600) {
+  // Run steps reach open pages through the tick response; only finished work bumps (below).
+  await quiet(t)
   const st = await settingsRow(t)
   let changed = false
   if (!st.emergencyStop) {
@@ -264,6 +275,14 @@ export async function decideApproval(t: Tx, id: string, status: Approval['status
     await notify(t, title, summary, 'knowledge-base', 'info')
     return ok([{ text: 'Approved. Review the manual sunset checklist in the Knowledge Base.', tone: 'success' }])
   }
+  // Routine changes requested over the MCP carry the exact change; approving applies it.
+  let actionResult: string | null = null
+  if (approving && a.action) {
+    try { actionResult = await applyRoutineAction(t, a.action) } catch (e) {
+      if (isInvalid(e)) return fail(`This change can no longer be applied: ${e.message}`)
+      throw e
+    }
+  }
   const modifiedAmount = status === 'modified' ? amount : undefined
   if (status === 'modified' && (modifiedAmount === undefined || !Number.isFinite(modifiedAmount) || modifiedAmount < 0)) return fail('Enter a valid approved amount.')
   const approvedBudget = modifiedAmount ?? requestedBudget
@@ -280,7 +299,7 @@ export async function decideApproval(t: Tx, id: string, status: Approval['status
   await logActivity(t, { agentId: 'founder', biz: a.biz, text: `${status === 'approved' ? 'Approved' : status === 'rejected' ? 'Rejected' : status === 'deferred' ? 'Deferred' : status === 'modified' ? 'Approved with changes' : status === 'pending' ? 'Reopened' : 'Asked for more information on'}: ${a.title}`, kind: 'founder' })
   await bump(t)
   if (!approving) return ok([{ text: `Recorded: ${status.replace('-', ' ')}`, tone: 'info' }])
-  const toasts: Toast[] = [{ text: 'Approved. The requesting agent has been notified.', tone: 'success' }]
+  const toasts: Toast[] = [{ text: actionResult ? `Approved. ${actionResult}` : 'Approved. The requesting agent has been notified.', tone: 'success' }]
   if (id === 'ap-lw-validation') {
     await t.update(s.opportunities).set({ status: 'approved' }).where(eq(s.opportunities.id, 'opp-leakwatch'))
     await updateBizRow(t, 'leakwatch', { stage: 'Validating', stageSince: new Date(), budget: 50, progress: 8, nextAction: 'Validation experiment is running', agentIds: ['research', 'content', 'marketing', 'sales', 'strategist', 'swe'] })
@@ -439,7 +458,10 @@ export async function updateAgent(t: Tx, id: string, p: AgentPatch): Promise<Res
 export async function updateRoutine(t: Tx, id: string, p: Partial<Omit<Routine, 'id'>>): Promise<Result> {
   const [r] = await t.select().from(s.routines).where(eq(s.routines.id, id))
   if (!r) return { ok: false, toasts: [] }
-  await t.update(s.routines).set(p).where(eq(s.routines.id, id))
+  // A new schedule, or turning a paused routine back on, recomputes when it is next due (from now).
+  const reschedule = ('schedule' in p && p.schedule !== r.schedule) || (p.enabled === true && !r.enabled)
+  const changesInstructions = (['schedule', 'trigger', 'condition', 'autonomy', 'agentId'] as const).some((k) => k in p && p[k] !== r[k])
+  await t.update(s.routines).set({ ...p, ...(reschedule && { nextDueAt: null }), ...(changesInstructions && { version: r.version + 1 }) }).where(eq(s.routines.id, id))
   if ('enabled' in p) await audit(t, { actor: 'founder', kind: 'decision', text: `Founder ${p.enabled ? 'enabled' : 'paused'} routine “${r.name}”` })
   else if ('autonomy' in p || 'budget' in p) await audit(t, { actor: 'founder', kind: 'decision', text: `Founder changed routine “${r.name}”: ${Object.entries(p).map(([k, v]) => `${k} ${v}`).join(', ')}` })
   await bump(t)

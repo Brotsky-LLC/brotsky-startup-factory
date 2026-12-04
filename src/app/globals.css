@@ -3,6 +3,7 @@
 @import "tw-animate-css";
 /* Prompt this spot's Tailwind classes (path is relative to this file). */
 @source "../../node_modules/@brotskyllc/prompt-this-spot/src";
+@source "../../node_modules/@brotskyllc/react-data-table/src";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 

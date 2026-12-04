@@ -12,13 +12,14 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { Field, Input, Textarea } from '@/components/kit/input'
 import { Progress } from '@/components/kit/progress'
 import { Select } from '@/components/kit/select'
-import { Table, TBody, TD, TH, THead, TR } from '@/components/kit/table'
+import { DataTable, type DataColumn } from '@/components/kit/data-table'
 import { Tooltip } from '@/components/kit/tooltip'
 import { STAGES, STAGE_PHASE, reviewMilestoneDays, type Business, type Stage } from '@/data/core'
 import { CRITERIA, weighted, type Claim, type Opportunity } from '@/data/opportunities'
 import { bizCost } from '@/lib/metrics'
 import { cn, usd } from '@/lib/utils'
 import { useStore, VALIDATION_RESULT } from '@/store'
+import { InlineMarkdown } from '@/components/markdown'
 
 function H({ children }: { children: React.ReactNode }) { return <h3 className="label-caps mb-1.5 mt-4 first:mt-0">{children}</h3> }
 
@@ -30,7 +31,7 @@ function ClaimList({ claims }: { claims: Claim[] }) {
       {claims.map((c, i) => (
         <li key={i} className="flex items-start gap-2 text-[12.5px] leading-snug">
           <Badge variant={c.basis === 'evidence' ? 'success' : 'dashed'} className="mt-px shrink-0">{c.basis === 'evidence' ? 'Evidence' : 'Assumption'}</Badge>
-          <span>{c.text}{c.source && <span className="block text-[11px] text-muted-foreground">Source: {c.source}</span>}</span>
+          <span><InlineMarkdown>{c.text}</InlineMarkdown>{c.source && <span className="block text-[11px] text-muted-foreground">Source: {c.source}</span>}</span>
         </li>
       ))}
     </ul>
@@ -139,41 +140,35 @@ export function OpportunityDiscovery() {
           <div className="flex flex-wrap items-center gap-2"><Segmented ariaLabel="Status filter" value={filter} onChange={setFilter} options={[{ value: 'active', label: 'Active' }, { value: 'saved', label: 'Saved' }, { value: 'rejected', label: 'Rejected' }, { value: 'all', label: 'All' }]} /></div>
           <div className="relative"><Search className="absolute left-2 top-2.5 size-3.5 text-muted-foreground" /><Input id="opp-search" aria-label="Search opportunities" className="w-52 pl-7" placeholder="Search opportunities" value={q} onChange={(e) => setQ(e.target.value)} /></div>
         </CardHeader>
-        <Table>
-          <THead><TR><TH className="w-8"><span className="sr-only">Compare</span></TH><TH className="w-8">#</TH><TH>Opportunity</TH><TH className="w-28">Score</TH>{CRITERIA.map((c) => <TH key={c.key} className="hidden w-20 2xl:table-cell"><Tooltip content={`${c.label} (${c.weight}%)`}><span className="cursor-help">{c.label.split(' ').slice(-1)[0]}</span></Tooltip></TH>)}<TH>Status</TH><TH className="text-right">Actions</TH></TR></THead>
-          <TBody>
-            {list.map((o) => (
-              <TR key={o.id} className="cursor-pointer" onClick={() => set({ selectedOppId: o.id })}>
-                <TD onClick={(e) => e.stopPropagation()}><input type="checkbox" id={`cmp-${o.id}`} aria-label={`Compare ${o.name}`} className="size-3.5 accent-[var(--primary)]" checked={compare.includes(o.id)} onChange={(e) => setCompare((c) => (e.target.checked ? [...c, o.id].slice(-3) : c.filter((x) => x !== o.id)))} /></TD>
-                <TD className="num font-mono text-muted-foreground">{ranked.indexOf(o) + 1}</TD>
-                <TD><div className="flex items-center gap-2 font-medium">{o.name}{o.depth === 'deep' && <Badge variant="primary">Deep research</Badge>}{o.week < 49 && <Badge>Week {o.week}</Badge>}</div><div className="max-w-xl truncate text-[11.5px] text-muted-foreground">{o.concept}</div></TD>
-                <TD><ScoreBar value={weighted(o.scores)} /></TD>
-                {CRITERIA.map((c) => <TD key={c.key} className="num hidden font-mono text-[11px] text-muted-foreground 2xl:table-cell">{o.scores[c.key]}</TD>)}
-                <TD><Badge variant={OPP_STATUS[o.status].variant}>{OPP_STATUS[o.status].label}</Badge></TD>
-                <TD className="text-right" onClick={(e) => e.stopPropagation()}>
-                  <div className="flex justify-end gap-1">
-                    {o.status === 'rejected' ? <Button variant="ghost" size="xs" onClick={() => setOppStatus(o.id, 'new')}>Restore</Button> : o.status !== 'approved' && <><Tooltip content="Save"><Button variant="ghost" size="icon-sm" aria-label={`Save ${o.name}`} onClick={() => setOppStatus(o.id, 'saved')}><Bookmark /></Button></Tooltip><Tooltip content="Reject"><Button variant="ghost" size="icon-sm" aria-label={`Reject ${o.name}`} onClick={() => setOppStatus(o.id, 'rejected')}><Ban /></Button></Tooltip></>}
-                    <Button variant="outline" size="xs" onClick={() => set({ selectedOppId: o.id })}>Report<ChevronRight /></Button>
-                  </div>
-                </TD>
-              </TR>
-            ))}
-          </TBody>
-        </Table>
-        {list.length === 0 && <div className="p-3.5">{opportunities.length === 0 ? <AdoptRoutineHint routineId="r-idea" what="opportunities" /> : <Empty title="No opportunities match" />}</div>}
+        <DataTable label="Opportunities" data={list} onRowClick={(o) => set({ selectedOppId: o.id })}
+          emptyState={opportunities.length === 0 ? <AdoptRoutineHint routineId="r-idea" what="opportunities" /> : <Empty title="No opportunities match" />}
+          columns={[
+            { key: 'compare', header: 'Compare', className: 'w-8', headerClassName: '[&>div]:sr-only', render: (_, o) => <input type="checkbox" id={`cmp-${o.id}`} aria-label={`Compare ${o.name}`} className="size-3.5 accent-[var(--primary)]" checked={compare.includes(o.id)} onChange={(e) => setCompare((c) => (e.target.checked ? [...c, o.id].slice(-3) : c.filter((x) => x !== o.id)))} /> },
+            { key: 'rank', header: '#', className: 'num w-8 font-mono text-muted-foreground', render: (_, o) => ranked.indexOf(o) + 1 },
+            { key: 'name', header: 'Opportunity', render: (_, o) => <><div className="flex items-center gap-2 font-medium">{o.name}{o.depth === 'deep' && <Badge variant="primary">Deep research</Badge>}{o.week < 49 && <Badge>Week {o.week}</Badge>}</div><div className="max-w-xl truncate text-[11.5px] text-muted-foreground">{o.concept}</div></> },
+            { key: 'score', header: 'Score', className: 'w-28', render: (_, o) => <ScoreBar value={weighted(o.scores)} /> },
+            ...CRITERIA.map((c): DataColumn<typeof list[number]> => ({ key: `scores.${c.key}`, header: c.label.split(' ').slice(-1)[0], headerTooltip: `${c.label} (${c.weight}%)`, className: 'num hidden w-20 font-mono text-[11px] text-muted-foreground 2xl:table-cell' })),
+            { key: 'status', header: 'Status', render: (_, o) => <Badge variant={OPP_STATUS[o.status].variant}>{OPP_STATUS[o.status].label}</Badge> },
+            { key: 'actions', header: 'Actions', className: 'text-right', render: (_, o) => <div className="flex justify-end gap-1">
+              {o.status === 'rejected' ? <Button variant="ghost" size="xs" onClick={() => setOppStatus(o.id, 'new')}>Restore</Button> : o.status !== 'approved' && <><Tooltip content="Save"><Button variant="ghost" size="icon-sm" aria-label={`Save ${o.name}`} onClick={() => setOppStatus(o.id, 'saved')}><Bookmark /></Button></Tooltip><Tooltip content="Reject"><Button variant="ghost" size="icon-sm" aria-label={`Reject ${o.name}`} onClick={() => setOppStatus(o.id, 'rejected')}><Ban /></Button></Tooltip></>}
+              <Button variant="outline" size="xs" onClick={() => set({ selectedOppId: o.id })}>Report<ChevronRight /></Button>
+            </div> },
+          ]} />
       </Card>
       <Dialog open={!!sel} onOpenChange={(o) => !o && set({ selectedOppId: null })}>{sel && <OpportunityReport o={sel} onClose={() => set({ selectedOppId: null })} />}</Dialog>
       <Dialog open={showCompare} onOpenChange={setShowCompare}>
         <DialogContent className="max-w-4xl">
           <DialogHeader><DialogTitle>Compare opportunities</DialogTitle><DialogDescription>Same scoring model, side by side.</DialogDescription></DialogHeader>
           <DialogBody className="p-0">
-            <Table><THead><TR><TH>Criterion</TH>{cmp.map((o) => <TH key={o.id}>{o.name}</TH>)}</TR></THead>
-              <TBody>
-                <TR><TD className="font-medium">Weighted score</TD>{cmp.map((o) => <TD key={o.id} className="num text-lg font-bold">{weighted(o.scores)}</TD>)}</TR>
-                {CRITERIA.map((c) => { const best = Math.max(...cmp.map((o) => o.scores[c.key])); return <TR key={c.key}><TD className="text-muted-foreground">{c.label} · {c.weight}%</TD>{cmp.map((o) => <TD key={o.id}><span className={cn('num font-mono', o.scores[c.key] === best && 'font-semibold text-success')}>{o.scores[c.key]}</span></TD>)}</TR> })}
-                {([['Pricing', 'pricing'], ['Development effort', 'devEffort'], ['Operating costs', 'opCost'], ['Maintenance', 'maintenance']] as const).map(([l, k]) => <TR key={k}><TD className="text-muted-foreground">{l}</TD>{cmp.map((o) => <TD key={o.id} className="max-w-56 text-xs">{o[k]}</TD>)}</TR>)}
-                <TR><TD className="text-muted-foreground">Validation budget</TD>{cmp.map((o) => <TD key={o.id} className="num font-mono">{usd(o.experiment.budget)}</TD>)}</TR>
-              </TBody></Table>
+            <DataTable label="Opportunity comparison" data={[
+              { id: 'weighted', label: 'Weighted score', strong: true, cell: (o: typeof cmp[number]) => weighted(o.scores), className: 'num text-lg font-bold' },
+              ...CRITERIA.map((c) => { const best = Math.max(...cmp.map((o) => o.scores[c.key])); return { id: c.key, label: `${c.label} · ${c.weight}%`, strong: false, cell: (o: typeof cmp[number]) => <span className={cn('num font-mono', o.scores[c.key] === best && 'font-semibold text-success')}>{o.scores[c.key]}</span>, className: '' } }),
+              ...([['Pricing', 'pricing'], ['Development effort', 'devEffort'], ['Operating costs', 'opCost'], ['Maintenance', 'maintenance']] as const).map(([l, k]) => ({ id: k, label: l, strong: false, cell: (o: typeof cmp[number]) => o[k], className: 'max-w-56 text-xs' })),
+              { id: 'budget', label: 'Validation budget', strong: false, cell: (o: typeof cmp[number]) => usd(o.experiment.budget), className: 'num font-mono' },
+            ]} columns={[
+              { key: 'label', header: 'Criterion', render: (_, r) => <span className={r.strong ? 'font-medium' : 'text-muted-foreground'}>{r.label}</span> },
+              ...cmp.map((o) => ({ key: o.id, header: o.name, render: (_: unknown, r: { cell: (o: typeof cmp[number]) => React.ReactNode; className: string }) => <div className={r.className}>{r.cell(o)}</div> })),
+            ]} />
           </DialogBody>
         </DialogContent>
       </Dialog>
@@ -297,10 +292,15 @@ function DemoIdeaOfTheWeek() {
       <div className="mt-4 grid gap-4 xl:grid-cols-[1fr_340px]">
         <Card>
           <CardHeader><CardTitle>Archive</CardTitle><span className="flex items-center gap-2 text-[11.5px] text-muted-foreground">Previous recommendations, decisions and outcomes <BasisBadge basis="sample" /></span></CardHeader>
-          <Table><THead><TR><TH>Week</TH><TH>Idea</TH><TH>Score</TH><TH>Recommendation</TH><TH>Your decision</TH><TH>Experiment</TH><TH>Outcome</TH></TR></THead>
-            <TBody>{WEEKLY_ARCHIVE.map((w) => { const d = w.week === 49 ? (valApproval.status === 'pending' ? 'Pending' : valApproval.status === 'rejected' ? 'Rejected' : 'Approved') : w.decision; return (
-              <TR key={w.week}><TD className="num whitespace-nowrap font-mono text-[11px]">W{w.week}<span className="block text-muted-foreground">{w.date.slice(4, 10)}</span></TD><TD className="font-medium">{w.idea}</TD><TD className="num font-mono">{w.score}</TD><TD>{w.recommendation}</TD>
-                <TD><Badge variant={d === 'Approved' ? 'success' : d === 'Rejected' ? 'danger' : d === 'Pending' ? 'warning' : 'default'}>{d}</Badge></TD><TD className="text-xs text-muted-foreground">{w.experiment}<span className="num block font-mono">{usd(w.budget)} budget</span></TD><TD className="max-w-64 text-xs">{w.week === 49 ? (run?.status === 'done' ? 'Met all criteria (simulated)' : run ? 'Experiment running (simulated)' : w.outcome) : w.outcome}</TD></TR>) })}</TBody></Table>
+          <DataTable label="Weekly archive" data={WEEKLY_ARCHIVE} columns={[
+            { key: 'week', header: 'Week', className: 'num whitespace-nowrap font-mono text-[11px]', render: (_, w) => <>W{w.week}<span className="block text-muted-foreground">{w.date.slice(4, 10)}</span></> },
+            { key: 'idea', header: 'Idea', className: 'font-medium' },
+            { key: 'score', header: 'Score', className: 'num font-mono' },
+            { key: 'recommendation', header: 'Recommendation' },
+            { key: 'decision', header: 'Your decision', render: (_, w) => { const d = w.week === 49 ? (valApproval.status === 'pending' ? 'Pending' : valApproval.status === 'rejected' ? 'Rejected' : 'Approved') : w.decision; return <Badge variant={d === 'Approved' ? 'success' : d === 'Rejected' ? 'danger' : d === 'Pending' ? 'warning' : 'default'}>{d}</Badge> } },
+            { key: 'experiment', header: 'Experiment', className: 'text-xs text-muted-foreground', render: (_, w) => <>{w.experiment}<span className="num block font-mono">{usd(w.budget)} budget</span></> },
+            { key: 'outcome', header: 'Outcome', className: 'max-w-64 text-xs', render: (_, w) => w.week === 49 ? (run?.status === 'done' ? 'Met all criteria (simulated)' : run ? 'Experiment running (simulated)' : w.outcome) : w.outcome },
+          ]} />
         </Card>
         <AIBrief title="What the engine has learned">
           {WEEKLY_ARCHIVE.filter((w) => w.lesson).map((w) => <p key={w.week}><span className="num font-mono text-[11px] text-muted-foreground">W{w.week}</span> {w.lesson}</p>)}
@@ -377,13 +377,17 @@ export function StartupPipeline() {
         </div>
       )}
       {view === 'table' && (
-        <Card><Table><THead><TR><TH>Business</TH><TH>Stage</TH><TH>Progress</TH><TH>Time in stage</TH><TH>Agents</TH><TH className="text-right">Spend / budget</TH><TH>Revenue</TH><TH>Blockers</TH><TH>Next recommended action</TH></TR></THead>
-          <TBody>{businesses.map((b) => (
-            <TR key={b.id}><TD><button onClick={() => nav('business', b.id)} className="flex items-center gap-2 font-medium hover:underline"><BizMark biz={b} size={20} />{b.name}</button></TD>
-              <TD><Select ariaLabel={`Stage for ${b.name}`} className="h-7 w-44 text-xs" value={b.stage} onChange={(v) => moveStage(b.id, v)} options={STAGES.map((s) => ({ value: s, label: s }))} /></TD>
-              <TD><div className="flex w-24 items-center gap-2"><Progress value={b.progress ?? 0} /><span className="num font-mono text-[11px]">{b.progress === null ? "—" : `${b.progress}%`}</span></div></TD><TD className="num font-mono text-xs">{b.daysInStage} d</TD><TD><AgentStack ids={b.agentIds} /></TD>
-              <TD className="num text-right font-mono text-xs">{usd(bizCost(b))} / {usd(b.budget)}</TD><TD className="text-xs">{b.kind === 'internal' ? 'Not commercial' : b.revenueConnected ? usd(b.mrr) : <BasisBadge basis="unknown" />}</TD>
-              <TD className="max-w-48 text-xs text-warning">{b.blockers[0] ?? <span className="text-muted-foreground">None</span>}</TD><TD className="max-w-64 text-xs">{b.nextAction || <span className="text-muted-foreground">—</span>}</TD></TR>))}</TBody></Table></Card>
+        <Card><DataTable label="Businesses by stage" data={businesses} columns={[
+          { key: 'name', header: 'Business', render: (_, b) => <button onClick={() => nav('business', b.id)} className="flex items-center gap-2 font-medium hover:underline"><BizMark biz={b} size={20} />{b.name}</button> },
+          { key: 'stage', header: 'Stage', render: (_, b) => <Select ariaLabel={`Stage for ${b.name}`} className="h-7 w-44 text-xs" value={b.stage} onChange={(v) => moveStage(b.id, v)} options={STAGES.map((s) => ({ value: s, label: s }))} /> },
+          { key: 'progress', header: 'Progress', render: (_, b) => <div className="flex w-24 items-center gap-2"><Progress value={b.progress ?? 0} /><span className="num font-mono text-[11px]">{b.progress === null ? "—" : `${b.progress}%`}</span></div> },
+          { key: 'daysInStage', header: 'Time in stage', className: 'num font-mono text-xs', render: (_, b) => `${b.daysInStage} d` },
+          { key: 'agentIds', header: 'Agents', render: (_, b) => <AgentStack ids={b.agentIds} /> },
+          { key: 'budget', header: 'Spend / budget', className: 'num text-right font-mono text-xs', render: (_, b) => <>{usd(bizCost(b))} / {usd(b.budget)}</> },
+          { key: 'mrr', header: 'Revenue', className: 'text-xs', render: (_, b) => b.kind === 'internal' ? 'Not commercial' : b.revenueConnected ? usd(b.mrr) : <BasisBadge basis="unknown" /> },
+          { key: 'blockers', header: 'Blockers', className: 'max-w-48 text-xs text-warning', render: (_, b) => b.blockers[0] ?? <span className="text-muted-foreground">None</span> },
+          { key: 'nextAction', header: 'Next recommended action', className: 'max-w-64 text-xs', render: (_, b) => b.nextAction || <span className="text-muted-foreground">—</span> },
+        ]} /></Card>
       )}
       {view === 'timeline' && (
         <Card>
