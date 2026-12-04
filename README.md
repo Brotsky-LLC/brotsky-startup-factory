@@ -123,17 +123,11 @@ The app shows the exact, current instructions per client, with sources, in onboa
 
 ## Deploy
 
-The app runs on Vercel with a Neon Postgres database. `vercel.json` sets the framework, and nothing else is special.
+The app runs on Vercel with a Neon Postgres database. `vercel.json` sets the build command for production and previews.
 
 1. **Project.** Create a Vercel project and link it: `vercel link`. You can connect the GitHub repository for automatic deploys or deploy from the CLI with `vercel deploy --prod`.
 2. **Database.** Add Neon from the Vercel Marketplace (Storage → Neon, or `vercel integration add neon`). This sets `DATABASE_URL` (pooled) and `DATABASE_URL_UNPOOLED`. On Vercel the app keeps a small pool and turns prepared statements off, so the pooled URL works.
-3. **Migrations.** Run them yourself, against the direct connection, whenever a release adds one. They never run during the build:
-   ```bash
-   vercel env pull .env.production.local --environment production
-   DATABASE_URL="<DATABASE_URL_UNPOOLED from that file>" npm run db:migrate
-   rm .env.production.local
-   ```
-   A new database starts empty and opens on onboarding. Never run `db:reset` or `db:seed:demo` against it.
+3. **Migrations.** Enable Vercel system environment variables. After compiling a production build, Vercel runs `npm run db:migrate` with Production's `DATABASE_URL_UNPOOLED`. A migration failure fails the build and blocks the release. Preview builds skip the migration. The **Database release** GitHub Actions workflow runs the same build command against a disposable Postgres database. Keep production migrations compatible with the live version until the new build takes over. A new database starts empty and opens on onboarding. Never run `db:reset` or `db:seed:demo` against it.
 4. **Sign-in.** Add `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` and `CLERK_SECRET_KEY` to the project (`vercel env add`). Preview deployments can use a Clerk development instance. For a custom domain, create a Clerk **production** instance, add the DNS records it lists under **Domains** (a `clerk.` CNAME for the sign-in API, plus `accounts.` and the email records), and use its `pk_live_`/`sk_live_` keys in Production. Turn on **Restricted** sign-up mode in that instance too. Without the keys every page answers `503`. `FACTORY_AUTH=off` is ignored on Vercel.
 5. **Domain.** `vercel domains add <your domain> <project>` prints the record to create. With Cloudflare, set the CNAME to **DNS only** so Vercel can issue the certificate.
 
