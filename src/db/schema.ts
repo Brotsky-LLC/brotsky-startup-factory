@@ -10,8 +10,9 @@
  *   source is connected. Nothing in the app or the MCP server writes them.
  * - audit_log is append-only (a trigger in the migrations rejects UPDATE and DELETE).
  */
-import { bigserial, boolean, doublePrecision, index, integer, jsonb, pgTable, real, text, timestamp } from 'drizzle-orm/pg-core'
-import type { Autonomy, Business, EntityKind, Health, ReviewClass, Stage } from '@/data/core'
+import { sql } from 'drizzle-orm'
+import { bigserial, boolean, check, doublePrecision, index, integer, jsonb, pgTable, real, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core'
+import type { Autonomy, Business, EntityKind, Health, ProjectStatus, ReviewClass, Stage } from '@/data/core'
 import type { Claim, CriterionKey, OppStatus, WeeklyRecord } from '@/data/opportunities'
 import type { Approval, ExpStatus, Integration, McpServer } from '@/data/misc'
 import type { Playbook, TaskDef } from '@/data/workflows'
@@ -126,6 +127,23 @@ export const entities = pgTable('entities', {
   ...provenance(),
   createdAt: created(),
 })
+
+export const portfolioProjects = pgTable('portfolio_projects', {
+  id: text().primaryKey(),
+  businessId: text().references(() => businesses.id, { onDelete: 'cascade' }),
+  entityId: text().references(() => entities.id, { onDelete: 'cascade' }),
+  name: text().notNull(),
+  description: text().notNull().default(''),
+  status: text().$type<ProjectStatus>().notNull().default('Planned'),
+  nextAction: text().notNull().default(''),
+  url: text(),
+  createdAt: created(),
+}, (p) => [
+  check('portfolio_projects_one_parent', sql`num_nonnulls(${p.businessId}, ${p.entityId}) = 1`),
+  check('portfolio_projects_valid_status', sql`${p.status} in ('Planned', 'Active', 'Blocked', 'Done', 'Archived')`),
+  uniqueIndex('portfolio_projects_business_name').on(p.businessId, sql`lower(${p.name})`),
+  uniqueIndex('portfolio_projects_entity_name').on(p.entityId, sql`lower(${p.name})`),
+])
 
 export type RelType = 'ownership' | 'infrastructure' | 'data' | 'marketing' | 'external'
 /** Edges on the ecosystem map. Created by the founder or by an AI client during setup. */
