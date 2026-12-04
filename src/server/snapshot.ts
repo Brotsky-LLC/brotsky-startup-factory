@@ -17,7 +17,7 @@ function clean<T>(row: Record<string, unknown>): T {
   return out as T
 }
 
-export type RoutineRow = Routine & { clientId: ClientId | null; accountId?: string; setupDone: boolean; spec?: RoutineSpec }
+export type RoutineRow = Routine & { clientId: ClientId | null; accountId?: string; setupDone: boolean; spec?: RoutineSpec; nextDueAt?: string; lastRunAt?: string; lastOutcome?: string; priority?: number; maxMinutes?: number; version?: number }
 export type AgentRow = Agent & { clientId: ClientId }
 export type ClientRow = AiClient & { connected: boolean; write: boolean; lastSeenAt?: string; tokens: { id: string; accountId?: string; hint: string; label: string; createdAt: string; lastUsedAt?: string }[] }
 export type ClientAccount = Pick<typeof s.aiClientAccounts.$inferSelect, 'id' | 'clientId' | 'name' | 'connected' | 'write'>
@@ -35,7 +35,7 @@ function recentMonths(n: number, offset = 0) {
 export type AuditRow = { seq: number; at: string; time: string; actor: string; accountId?: string; kind: 'decision' | 'tool_call'; text: string; tool?: string; runId?: string; routineId?: string; args?: Record<string, unknown>; outcome: 'allowed' | 'refused' | 'recorded'; reason?: string }
 export type RunRow = typeof s.workflowRuns.$inferSelect
 export type ClientRun = Omit<RunRow, 'createdAt' | 'tickedAt'>
-export type RoutineRunRow = { id: string; routineId: string; clientId: string; accountId?: string; autonomy: number; allowedTools: string[]; status: string; summary?: string; startedAt: string; finishedAt?: string; steps: { at: string; text: string; kind: string }[] }
+export type RoutineRunRow = { id: string; routineId: string; clientId: string; accountId?: string; autonomy: number; allowedTools: string[]; status: string; summary?: string; startedAt: string; finishedAt?: string; state?: 'claimed' | 'working' | 'blocked' | 'waiting_approval'; currentStep?: string; progress?: number; blockedOn?: string; needs?: string; statusAt?: string; leaseExpiresAt?: string; dueAt?: string; outcome?: string; nextNote?: string; routineVersion?: number; steps: { at: string; text: string; kind: string }[] }
 
 export async function loadSnapshot() {
   const [
@@ -134,7 +134,7 @@ export async function loadSnapshot() {
       return { ...row, runs30, spentMo: null, unassisted: null }
     }),
     routines: routines.filter((r) => r.state === 'adopted').map((r) => {
-      const row = { ...clean<RoutineRow>(r), spec: getRoutineSpec(r) }
+      const row = { ...clean<RoutineRow>(r), spec: getRoutineSpec(r), nextDueAt: r.nextDueAt?.toISOString(), lastRunAt: r.lastRunAt?.toISOString() }
       if (!live) return row
       const last = lastRunOf(r.id)
       return { ...row, lastRun: last ? last.toISOString() : null }
@@ -142,7 +142,7 @@ export async function loadSnapshot() {
     /** Every built-in template with its state, for onboarding and the template pickers. */
     library: {
       agents: agents.map((a) => clean<AgentRow & { state: string; suggestedBy?: string }>(a)),
-      routines: routines.map((r) => ({ ...clean<RoutineRow & { state: string; suggestedBy?: string }>(r), spec: getRoutineSpec(r) })),
+      routines: routines.map((r) => ({ ...clean<RoutineRow & { state: string; suggestedBy?: string }>(r), spec: getRoutineSpec(r), nextDueAt: r.nextDueAt?.toISOString(), lastRunAt: r.lastRunAt?.toISOString() })),
       playbooks: playbooks.map((p) => ({ id: p.id, name: p.name, category: p.category, description: p.description, state: p.state, suggestedBy: p.suggestedBy ?? undefined })),
       policies: policies.map((p) => clean<Policy & { state: string; suggestedBy?: string }>(p)),
     },
@@ -161,7 +161,7 @@ export async function loadSnapshot() {
     notes: notes.map((n) => clean<{ id: string; title: string; body: string; page?: string; time: string; read: boolean; tone: 'info' | 'success' | 'warning' }>(n)),
     remediations: remediations.map((r) => ({ id: r.id, biz: r.biz, type: r.type, issue: r.issue, ref: r.ref, status: r.status })),
     runs: runs.map(({ createdAt: _c, tickedAt: _t, ...r }) => ({ ...r, playbookId: r.playbookId ?? undefined })) as unknown as ClientRun[],
-    routineRuns: routineRuns.map((r) => ({ ...clean<RoutineRunRow>(r), startedAt: r.startedAt.toISOString(), finishedAt: r.finishedAt?.toISOString(), steps: routineSteps.filter((x) => x.runId === r.id).map((x) => ({ at: x.at.toISOString(), text: x.text, kind: x.kind })) })) as RoutineRunRow[],
+    routineRuns: routineRuns.map((r) => ({ ...clean<RoutineRunRow>(r), startedAt: r.startedAt.toISOString(), finishedAt: r.finishedAt?.toISOString(), statusAt: r.statusAt?.toISOString(), leaseExpiresAt: r.leaseExpiresAt?.toISOString(), dueAt: r.dueAt?.toISOString(), steps: routineSteps.filter((x) => x.runId === r.id).map((x) => ({ at: x.at.toISOString(), text: x.text, kind: x.kind })) })) as RoutineRunRow[],
     sharedCosts: accepted(sharedCosts).map((c) => clean<{ id: string; name: string; category: string; amount: number; basis: 'actual' | 'estimate'; source: string }>(c)),
     /** Monthly history. Empty in live mode until real months of data exist. */
     history: hist as Partial<typeof hist>,
