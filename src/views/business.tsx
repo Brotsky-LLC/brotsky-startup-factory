@@ -215,7 +215,7 @@ function ProjectsPanel({ subject }: { subject: ProjectSubject }) {
       <ul className="divide-y divide-border border-b border-border">{group.items.map((p) => <ProjectRow key={p.id} project={p} tags={tagsOf(p)} activeTag={tag} onTag={setTag} onEdit={() => edit(p)} />)}</ul>
     </li>)}</ul>
       : <CardContent>{!projects.length ? <Empty title="No projects yet">Track an integration, initiative or other focus here.</Empty>
-        : <Empty title={status === 'open' && !query.trim() && !tag ? 'No open projects' : 'No projects match these filters'}><Button size="xs" variant="outline" className="mt-1" onClick={() => { clearFilters(); if (!openCount) setStatus('all') }}>Show all {projects.length} projects</Button></Empty>}</CardContent>}
+        : <Empty title={status === 'open' && !query.trim() && !tag ? 'No open projects' : 'No projects match these filters'}><Button size="xs" variant="outline" className="mt-1" onClick={() => { setQuery(''); setTag(''); setStatus('all') }}>Show all {projects.length} projects</Button></Empty>}</CardContent>}
     <Dialog open={!!editor} onOpenChange={(open) => { if (!open && !saving) setEditor(null) }}>
       {editor && <SheetContent className="flex w-full max-w-lg flex-col">
         <DialogHeader><DialogTitle>{editor.id ? 'Edit project' : 'New project'}</DialogTitle><DialogDescription>Track the scope, status and next action.</DialogDescription></DialogHeader>
