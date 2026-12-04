@@ -121,6 +121,20 @@ export async function buildOverview(opts: { env?: Record<string, string | undefi
   }
 }
 
+/** Read only the selected business’s approved signals, using the same read-only adapters as the UI. */
+export async function loadBusinessSignals(id: string, providers: ProviderId[]) {
+  const env = process.env
+  const ctx: Ctx = { env, fetch: (url, init) => fetch(url, init), now: () => new Date(), timeoutMs: REQUEST_TIMEOUT_MS }
+  const business = readConfig(env).config?.businesses.find((entry) => (entry.businessId ?? entry.key) === id)
+  return Promise.all(providers.map(async (provider) => {
+    if (!business?.[provider]) return { provider, status: 'unmapped' }
+    const signal = await ADAPTERS[provider](business, ctx).catch(() => null)
+    if (!signal) return { provider, status: 'offline' }
+    const { status, headline, details, sourceAt, link } = signal
+    return { provider, status, headline, details, sourceAt, link }
+  }))
+}
+
 let cache: { at: number; value: Promise<IntegrationsOverview> } | null = null
 
 /** Cached overview for the page. Concurrent callers share one in-flight read. */
