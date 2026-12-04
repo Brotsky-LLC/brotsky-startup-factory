@@ -29,6 +29,11 @@ export interface MoneyAmount {
 
 export interface StripeBalance {
   mode: 'live' | 'test'
+  /**
+   * The account id Stripe returned from GET /v1/account for this key (and Stripe-Account), or null when
+   * it could not be verified. Only verified ids that appear once across the portfolio are totalled.
+   */
+  accountId: string | null
   available: MoneyAmount[]
   pending: MoneyAmount[]
   /** Active subscriptions; `more` when the bounded page did not reach the end. */
@@ -83,7 +88,13 @@ export interface IntegrationsOverview {
    * Verified live-mode Stripe balances. `operating` totals only the operating company's accounts; each
    * external organization is reported on its own. Test mode is never totalled.
    */
-  billing: { operating: CurrencyTotal[]; external: { organization: string; totals: CurrencyTotal[] }[]; testAccounts: number }
+  billing: {
+    operating: CurrencyTotal[]
+    external: { organization: string; totals: CurrencyTotal[] }[]
+    testAccounts: number
+    /** Live balances shown on their own rows but left out of every total, and why. */
+    untotalled: { businessKey: string; reason: 'unverified_identity' | 'duplicate_account' }[]
+  }
   generatedAt: string
   /** Seconds the overview is served from cache before providers are asked again. */
   cacheSeconds: number

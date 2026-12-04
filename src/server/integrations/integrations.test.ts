@@ -107,7 +107,7 @@ test('github: counts open PRs, flags failing default-branch checks, sends only t
 test('github: a rejected token and a timeout are reported truthfully', async () => {
   const rejected = await github(biz({ github: { repos: ['o/r'] } }), ctx(fakeFetch(() => json({ message: 'Bad credentials' }, 401)).f))
   assert.equal(rejected.status, 'credential')
-  assert.match(rejected.nextStep ?? '', /Bad credentials/)
+  assert.doesNotMatch(JSON.stringify(rejected), /Bad credentials/, 'upstream error text is never exposed')
   const slow = await github(biz({ github: { repos: ['o/r'] } }), ctx(fakeFetch(() => { throw Object.assign(new Error('t'), { name: 'TimeoutError' }) }).f))
   assert.equal(slow.status, 'offline')
   assert.match(slow.headline, /did not answer in time/)
@@ -198,8 +198,9 @@ test('stripe: refuses full secret keys without using them', async () => {
 })
 
 test('stripe: verified balance carries currency and the mode Stripe reports', async () => {
-  const { f, calls } = fakeFetch((u) => (u.pathname === '/v1/balance' ? balance(true) : json({ object: 'list', has_more: true, data: new Array(100).fill({}) })))
+  const { f, calls } = fakeFetch((u) => (u.pathname === '/v1/balance' ? balance(true) : u.pathname === '/v1/account' ? json({ id: 'acct_123', object: 'account' }) : json({ object: 'list', has_more: true, data: new Array(100).fill({}) })))
   const r = await stripe(biz({ stripe: { account: 'acct_123' } }), ctx(f))
+  assert.equal(r.stripe?.accountId, 'acct_123')
   assert.equal(r.status, 'ok')
   assert.equal(r.stripe?.mode, 'live')
   assert.deepEqual(r.stripe?.available, [{ currency: 'jpy', minor: 500 }, { currency: 'usd', minor: 123456 }])
@@ -324,6 +325,7 @@ test('overview: external organizations stay out of the operating company totals;
   const { f } = fakeFetch((u, init) => {
     const key = String((init.headers as Record<string, string>).Authorization)
     if (u.pathname === '/v1/subscriptions') return json({ has_more: false, data: [] })
+    if (u.pathname === '/v1/account') return json({ id: key.endsWith('rk_live_ext') ? 'acct_ext' : key.endsWith('rk_test_t') ? 'acct_test' : 'acct_opco', object: 'account' })
     if (key.endsWith('rk_test_t')) return json({ object: 'balance', livemode: false, available: [{ amount: 999999, currency: 'usd' }], pending: [] })
     if (key.endsWith('rk_live_ext')) return json({ object: 'balance', livemode: true, available: [{ amount: 50000, currency: 'eur' }], pending: [] })
     return json({ object: 'balance', livemode: true, available: [{ amount: 10000, currency: 'usd' }], pending: [{ amount: 2500, currency: 'usd' }] })
@@ -335,4 +337,71 @@ test('overview: external organizations stay out of the operating company totals;
   assert.equal(o.businesses.find((b) => b.key === 'c')?.external, true)
   assert.equal(o.results.filter((r) => r.status === 'unmapped').length, 6)
   for (const v of ['rk_live_opco', 'rk_live_ext', 'rk_test_t']) assert.ok(!JSON.stringify(o).includes(v))
+})
+
+test('overview: one Stripe account behind two credential names is never summed; unverified identities are not summed', async () => {
+  const env = {
+    SF_STRIPE_KEY: 'rk_live_alpha', SF_STRIPE_KEY_B: 'rk_live_bravo', SF_STRIPE_KEY_C: 'rk_live_charlie', SF_STRIPE_KEY_D: 'rk_live_delta',
+    SF_PORTFOLIO_INTEGRATIONS: JSON.stringify({
+      operatingCompany: 'Brotsky, LLC',
+      businesses: [
+        { key: 'a', name: 'A', stripe: {} },
+        { key: 'b', name: 'B', stripe: { credential: 'SF_STRIPE_KEY_B' } },
+        { key: 'c', name: 'C', stripe: { credential: 'SF_STRIPE_KEY_C' } },
+        { key: 'd', name: 'D', stripe: { credential: 'SF_STRIPE_KEY_D' } },
+      ],
+    }),
+  }
+  const { f } = fakeFetch((u, init) => {
+    const key = String((init.headers as Record<string, string>).Authorization)
+    if (u.pathname === '/v1/subscriptions') return json({ has_more: false, data: [] })
+    if (u.pathname === '/v1/account') {
+      // A and B are different variables for the same account; C cannot read its account; D is unique.
+      if (key.endsWith('alpha') || key.endsWith('bravo')) return json({ id: 'acct_same', object: 'account' })
+      if (key.endsWith('charlie')) return json({ error: { message: 'permission denied' } }, 403)
+      return json({ id: 'acct_delta', object: 'account' })
+    }
+    return json({ object: 'balance', livemode: true, available: [{ amount: 10000, currency: 'usd' }], pending: [] })
+  })
+  const o = await buildOverview({ env, fetch: f, now: () => NOW })
+  assert.deepEqual(o.billing.operating, [{ currency: 'usd', available: 10000, pending: 0, accounts: 1 }], 'only D is totalled')
+  assert.deepEqual(o.billing.untotalled.sort((x, y) => x.businessKey.localeCompare(y.businessKey)), [
+    { businessKey: 'a', reason: 'duplicate_account' }, { businessKey: 'b', reason: 'duplicate_account' }, { businessKey: 'c', reason: 'unverified_identity' },
+  ])
+  const row = (k: string) => o.results.find((r) => r.provider === 'stripe' && r.businessKey === k)!
+  assert.equal(row('a').status, 'attention')
+  assert.equal(row('c').stripe?.accountId, null)
+  assert.equal(row('c').stripe?.available[0].minor, 10000, 'an unverified balance is still shown on its own row')
+})
+
+test('overview: upstream error bodies that echo credentials never reach the exposed overview', async () => {
+  const secrets = { ...TOKENS, SF_STRIPE_KEY: 'rk_live_echoedsecret0000000000' }
+  const echo = (req: Request) => `Unauthorized: got "${req.headers.get('authorization')}" for ${req.url}; token=${Object.values(secrets).join(',')}`
+  const { f: mcp } = mcpFetch((s) => {
+    s.registerTool('list_projects', { inputSchema: z.object({}).strict() }, async () => text(`denied for ${secrets.SF_MENTIONMOTH_TOKEN}`, true))
+    s.registerTool('get_fleet_metrics', { inputSchema: z.object({ timeframeDays: z.number() }).passthrough() }, async () => text({ error: `scope denied for ${secrets.SF_PRLANE_TOKEN}` }, true))
+  })
+  const fetchAll: FetchLike = async (url, init) => {
+    const u = new URL(url)
+    if (u.hostname === 'app.mentionmoth.com' || u.hostname === 'www.taskvoice.com') return mcp(url, init)
+    const req = new Request(url, init)
+    // Every REST provider answers with an error that echoes the Authorization header and the secrets.
+    return json({ message: echo(req), error: { message: echo(req) } }, u.hostname === 'api.stripe.com' ? 401 : u.hostname === 'console.neon.tech' ? 500 : 403)
+  }
+  const env = {
+    ...secrets,
+    SF_PORTFOLIO_INTEGRATIONS: JSON.stringify({ businesses: [{
+      key: 'x', name: 'X', github: { repos: ['o/r'] }, vercel: { projects: [{ project: 'p' }] }, neon: { projects: ['proj-1'] }, stripe: {},
+      mentionmoth: { projects: ['prj_Ab3dE9xK'] }, blabadoo: { brands: ['b1'] }, prlane: { org: 'brotsky', workspace: 'main' },
+    }] }),
+  }
+  const o = await buildOverview({ env, fetch: fetchAll, now: () => NOW })
+  const exposed = JSON.stringify(o)
+  for (const v of Object.values(secrets)) {
+    assert.ok(!exposed.includes(v), 'no full secret')
+    assert.ok(!exposed.includes(v.slice(-12)), 'no secret fragment')
+  }
+  assert.ok(!/Unauthorized: got|token=|Bearer /.test(exposed), 'no upstream error text')
+  assert.equal(o.results.length, 7)
+  assert.ok(o.results.every((r) => r.status !== 'ok'))
 })

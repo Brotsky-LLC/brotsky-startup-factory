@@ -17,6 +17,8 @@ const REVIEW = new Set(['in_review'])
 const QUEUE = new Set(['approved', 'scheduled'])
 const PUBLISHING = new Set(['agent_posting', 'publishing', 'awaiting_merge', 'awaiting_creator'])
 const PROBLEM = new Set(['failed', 'needs_reconciliation'])
+/** Documented scopes. Anything else the upstream returns is not echoed. */
+const KNOWN_SCOPES = new Set(['brands:read', 'blog:read', 'blog:write', 'posts:read', 'posts:write'])
 
 interface Me { data: { keyId: string; role: string; scopes: string[]; brandId: string | null } }
 interface Post { status: string; updatedAt: string; scheduledAt: string | null; channel: string }
@@ -31,10 +33,10 @@ export async function blabadoo(biz: BusinessConfig, ctx: Ctx): Promise<Integrati
   const me = await getJson<Me>(ctx, `${base}/api/v1/me`, { headers })
   if (!me.ok) { const f = failureState('Blabadoo', me, cred.name); return result('blabadoo', biz.key, ctx, { status: f.status, headline: f.headline, details: [], sourceAt: null, link, nextStep: f.nextStep }) }
   const key = me.data.data
-  if (!key?.scopes?.includes('posts:read')) return result('blabadoo', biz.key, ctx, { status: 'credential', headline: 'Key lacks posts:read', details: [`Key scopes: ${(key?.scopes ?? []).join(', ') || 'none'}.`], sourceAt: null, link, nextStep: `Create a key with the posts:read scope and replace ${cred.name}.` })
+  if (!key?.scopes?.includes('posts:read')) return result('blabadoo', biz.key, ctx, { status: 'credential', headline: 'Key lacks posts:read', details: [`Key scopes: ${(key?.scopes ?? []).filter((x) => KNOWN_SCOPES.has(x)).join(', ') || 'none recognised'}.`], sourceAt: null, link, nextStep: `Create a key with the posts:read scope and replace ${cred.name}.` })
   const w = worst()
   const details: string[] = []
-  const writes = key.scopes.filter((s) => s.endsWith(':write'))
+  const writes = key.scopes.filter((s) => KNOWN_SCOPES.has(s) && s.endsWith(':write'))
   const tally = { draft: 0, review: 0, queue: 0, publishing: 0, published: 0, problem: 0 }
   let truncated = false
   let latest: string | null = null

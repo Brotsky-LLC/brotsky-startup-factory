@@ -19,12 +19,12 @@ export type Failure = 'timeout' | 'network' | 'unauthorized' | 'forbidden' | 'no
 
 export type HttpResult<T> =
   | { ok: true; status: number; data: T; headers: Headers }
-  | { ok: false; failure: Failure; status: number | null; message: string | null }
+  | { ok: false; failure: Failure; status: number | null }
 
 /**
  * GET (or POST) a JSON document with a hard timeout and size limit. Redirects are not followed, so a
- * credential is never replayed to another host. Errors carry only the provider's own short error
- * message, never request headers.
+ * credential is never replayed to another host. A failure carries only its class and HTTP status:
+ * no upstream text is kept, because an error body can echo a header, the request or a credential.
  */
 export async function getJson<T>(ctx: Ctx, url: string, init: { headers: Record<string, string>; method?: 'GET' | 'POST'; body?: string }): Promise<HttpResult<T>> {
   let res: Response
@@ -32,46 +32,38 @@ export async function getJson<T>(ctx: Ctx, url: string, init: { headers: Record<
     res = await ctx.fetch(url, { method: init.method ?? 'GET', headers: init.headers, body: init.body, redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(ctx.timeoutMs) })
   } catch (e) {
     const name = (e as { name?: string })?.name
-    return { ok: false, failure: name === 'TimeoutError' || name === 'AbortError' ? 'timeout' : 'network', status: null, message: null }
+    return { ok: false, failure: name === 'TimeoutError' || name === 'AbortError' ? 'timeout' : 'network', status: null }
   }
-  if (res.status >= 300 && res.status < 400) return { ok: false, failure: 'redirect', status: res.status, message: null }
+  if (res.status >= 300 && res.status < 400) return { ok: false, failure: 'redirect', status: res.status }
   const len = Number(res.headers.get('content-length') ?? 0)
-  if (len > MAX_RESPONSE_BYTES) return { ok: false, failure: 'bad_response', status: res.status, message: 'Response too large.' }
+  if (len > MAX_RESPONSE_BYTES) return { ok: false, failure: 'bad_response', status: res.status }
   let text: string
-  try { text = await res.text() } catch { return { ok: false, failure: 'network', status: res.status, message: null } }
-  if (text.length > MAX_RESPONSE_BYTES) return { ok: false, failure: 'bad_response', status: res.status, message: 'Response too large.' }
+  try { text = await res.text() } catch { return { ok: false, failure: 'network', status: res.status } }
+  if (text.length > MAX_RESPONSE_BYTES) return { ok: false, failure: 'bad_response', status: res.status }
   let data: unknown = null
   try { data = text ? JSON.parse(text) : null } catch { data = null }
   if (!res.ok) {
     // GitHub signals an exhausted primary rate limit with 403 and x-ratelimit-remaining: 0.
     const exhausted = res.headers.get('x-ratelimit-remaining') === '0' && (res.status === 403 || res.status === 429)
     const failure: Failure = exhausted ? 'rate_limited' : res.status === 401 ? 'unauthorized' : res.status === 403 ? 'forbidden' : res.status === 404 ? 'not_found' : res.status === 429 ? 'rate_limited' : res.status >= 500 ? 'server' : 'bad_response'
-    return { ok: false, failure, status: res.status, message: providerMessage(data) }
+    return { ok: false, failure, status: res.status }
   }
-  if (data === null) return { ok: false, failure: 'bad_response', status: res.status, message: 'Response was not JSON.' }
+  if (data === null) return { ok: false, failure: 'bad_response', status: res.status }
   return { ok: true, status: res.status, data: data as T, headers: res.headers }
 }
 
-/** The provider's own error text (Stripe, Vercel, Neon, GitHub and Blabadoo all use one of these), trimmed. */
-function providerMessage(data: unknown): string | null {
-  const d = data as { message?: unknown; error?: { message?: unknown } | string } | null
-  const m = typeof d?.message === 'string' ? d.message : typeof d?.error === 'object' && typeof d.error?.message === 'string' ? d.error.message : typeof d?.error === 'string' ? d.error : null
-  return m ? m.replace(/\s+/g, ' ').slice(0, 200) : null
-}
-
 /** Status and next step for a failed request, worded for the founder. */
-export function failureState(provider: string, f: { failure: Failure; status: number | null; message: string | null }, credentialName: string): { status: IntegrationStatus; headline: string; nextStep: string } {
-  const said = f.message ? ` ${provider} said: “${f.message}”` : ''
+export function failureState(provider: string, f: { failure: Failure; status: number | null }, credentialName: string): { status: IntegrationStatus; headline: string; nextStep: string } {
   switch (f.failure) {
     case 'timeout': return { status: 'offline', headline: `${provider} did not answer in time`, nextStep: `Try again shortly. If it keeps timing out, check ${provider}'s status page.` }
     case 'network': return { status: 'offline', headline: `${provider} could not be reached`, nextStep: `Check that this server can reach ${provider} (network or firewall), then refresh.` }
-    case 'server': return { status: 'offline', headline: `${provider} returned an error (${f.status})`, nextStep: `This is on ${provider}'s side. Refresh later or check its status page.${said}` }
-    case 'rate_limited': return { status: 'offline', headline: `${provider} rate limit reached`, nextStep: `Wait for the limit to reset and refresh. Startup Factory caches results to stay under it.${said}` }
-    case 'unauthorized': return { status: 'credential', headline: `${provider} rejected the credential`, nextStep: `Replace ${credentialName} with a valid read-only credential.${said}` }
-    case 'forbidden': return { status: 'credential', headline: `Credential lacks access`, nextStep: `Grant ${credentialName} read access to this resource in ${provider}, or map a resource it can read.${said}` }
-    case 'not_found': return { status: 'invalid', headline: 'Not found or not visible to this credential', nextStep: `Check the id in the mapping, and that ${credentialName} can see it.${said}` }
+    case 'server': return { status: 'offline', headline: `${provider} returned an error (${f.status})`, nextStep: `This is on ${provider}'s side. Refresh later or check its status page.` }
+    case 'rate_limited': return { status: 'offline', headline: `${provider} rate limit reached`, nextStep: `Wait for the limit to reset and refresh. Startup Factory caches results to stay under it.` }
+    case 'unauthorized': return { status: 'credential', headline: `${provider} rejected the credential`, nextStep: `Replace ${credentialName} with a valid read-only credential.` }
+    case 'forbidden': return { status: 'credential', headline: `Credential lacks access`, nextStep: `Grant ${credentialName} read access to this resource in ${provider}, or map a resource it can read.` }
+    case 'not_found': return { status: 'invalid', headline: 'Not found or not visible to this credential', nextStep: `Check the id in the mapping, and that ${credentialName} can see it.` }
     case 'redirect': return { status: 'invalid', headline: 'Resource moved', nextStep: `The mapped resource was renamed or moved. Update the mapping to its new name.` }
-    case 'bad_response': return { status: 'offline', headline: `Unexpected response from ${provider}`, nextStep: `Refresh. If it persists, the upstream contract may have changed.${said}` }
+    case 'bad_response': return { status: 'offline', headline: `Unexpected response from ${provider}`, nextStep: `Refresh. If it persists, the upstream contract may have changed.` }
   }
 }
 

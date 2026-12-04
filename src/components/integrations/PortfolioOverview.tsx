@@ -208,7 +208,7 @@ function Billing({ data }: { data: IntegrationsOverview }) {
   const line = (t: CurrencyTotal) => <li key={t.currency} className="flex flex-wrap items-baseline justify-between gap-x-3"><span className="num text-[15px] font-semibold">{formatMinor(t.available, t.currency)}</span><span className="text-[11px] text-muted-foreground">{t.currency.toUpperCase()} available · {formatMinor(t.pending, t.currency)} pending · {t.accounts} account{t.accounts === 1 ? '' : 's'}</span></li>
   return (
     <Card>
-      <CardHeader><CardTitle className="flex items-center gap-2"><CreditCard className="size-4 text-muted-foreground" />Verified Stripe balances</CardTitle><span className="text-[11px] text-muted-foreground">Live mode only · per currency · never converted</span></CardHeader>
+      <CardHeader><CardTitle className="flex items-center gap-2"><CreditCard className="size-4 text-muted-foreground" />Verified Stripe balances</CardTitle><span className="text-[11px] text-muted-foreground">Live mode · verified, unique accounts only · per currency · never converted</span></CardHeader>
       <div className="grid gap-px bg-border md:grid-cols-2">
         <div className="bg-card px-3.5 py-3">
           <div className="label-caps mb-1.5">{data.operatingCompany}</div>
@@ -219,6 +219,7 @@ function Billing({ data }: { data: IntegrationsOverview }) {
           {data.billing.external.length ? data.billing.external.map((e) => <div key={e.organization} className="mb-2 last:mb-0"><div className="text-[12px] font-medium">{e.organization}</div>{e.totals.length ? <ul className="space-y-1">{e.totals.map(line)}</ul> : <p className="text-[12px] text-muted-foreground">No verified live balance.</p>}</div>) : <p className="text-[12.5px] text-muted-foreground">None mapped.</p>}
         </div>
       </div>
+      {data.billing.untotalled.length > 0 && <p className="border-t border-border px-3.5 py-2 text-[11px] text-muted-foreground">Not added to any total: {data.billing.untotalled.map((u) => `${data.businesses.find((b) => b.key === u.businessKey)?.name ?? u.businessKey} (${u.reason === 'duplicate_account' ? 'same Stripe account mapped twice' : 'Stripe account identity not verified'})`).join(', ')}. Each is shown on its own row.</p>}
       {data.billing.testAccounts > 0 && <p className="border-t border-border px-3.5 py-2 text-[11px] text-muted-foreground">{data.billing.testAccounts} test-mode account{data.billing.testAccounts === 1 ? ' is' : 's are'} shown on {data.billing.testAccounts === 1 ? 'its' : 'their'} row only and never counted.</p>}
     </Card>
   )

@@ -41,7 +41,7 @@ async function readRepo(ctx: Ctx, token: string | null, repo: string): Promise<R
   // Anonymous 401/403/404 (other than an exhausted rate limit) means GitHub will not show it publicly.
   if (!info.ok) return { repo, ok: false, failure: info, notPublic: !token && (info.failure === 'not_found' || info.failure === 'forbidden' || info.failure === 'unauthorized') }
   // Without a token only repositories GitHub reports as public are shown.
-  if (!token && (info.data.private !== false || (info.data.visibility && info.data.visibility !== 'public'))) return { repo, ok: false, failure: { ok: false, failure: 'not_found', status: 200, message: null }, notPublic: true }
+  if (!token && (info.data.private !== false || (info.data.visibility && info.data.visibility !== 'public'))) return { repo, ok: false, failure: { ok: false, failure: 'not_found', status: 200 }, notPublic: true }
   const [pulls, checks] = await Promise.all([
     getJson<Pull[]>(ctx, `${API}/repos/${repo}/pulls?state=open&per_page=100`, { headers }),
     getJson<CheckRuns>(ctx, `${API}/repos/${repo}/commits/${encodeURIComponent(info.data.default_branch)}/check-runs?per_page=100`, { headers }),

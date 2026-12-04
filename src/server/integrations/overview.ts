@@ -32,6 +32,26 @@ function deadline(p: Promise<IntegrationResult>, ms: number, fallback: () => Int
   return Promise.race([p, new Promise<IntegrationResult>((res) => { t = setTimeout(() => res(fallback()), ms) })]).finally(() => clearTimeout(t))
 }
 
+/**
+ * Live balances that may be summed: Stripe confirmed the account id, and that id appears exactly once
+ * across the whole portfolio (different credential variables can point at the same account). Test
+ * mode is never summed. Everything else is shown on its own row only.
+ */
+function totalable(results: IntegrationResult[]) {
+  const live = results.filter((r) => r.stripe?.mode === 'live' && r.businessKey)
+  const seen = new Map<string, number>()
+  for (const r of live) if (r.stripe!.accountId) seen.set(r.stripe!.accountId, (seen.get(r.stripe!.accountId) ?? 0) + 1)
+  const ok = new Set<IntegrationResult>()
+  const untotalled: IntegrationsOverview['billing']['untotalled'] = []
+  for (const r of live) {
+    const id = r.stripe!.accountId
+    if (!id) untotalled.push({ businessKey: r.businessKey!, reason: 'unverified_identity' })
+    else if (seen.get(id)! > 1) untotalled.push({ businessKey: r.businessKey!, reason: 'duplicate_account' })
+    else ok.add(r)
+  }
+  return { ok, untotalled }
+}
+
 function totals(results: IntegrationResult[]): CurrencyTotal[] {
   const m = new Map<string, CurrencyTotal>()
   for (const r of results) {
@@ -72,9 +92,17 @@ export async function buildOverview(opts: { env?: Record<string, string | undefi
   const results = [...mapped, ...unmapped]
   for (const r of mapped) if (r.status === 'offline') console.warn(`[integrations] ${r.provider} for ${r.businessKey}: ${r.headline}`)
   const byKey = new Map(businesses.map((b) => [b.key, b]))
-  const external = [...new Set(businesses.filter((b) => b.external).map((b) => b.organization))].map((organization) => ({
-    organization, totals: totals(results.filter((r) => r.businessKey && byKey.get(r.businessKey)?.organization === organization)),
-  }))
+  const { ok: summable, untotalled } = totalable(results)
+  const sum = (keep: (b: (typeof businesses)[number]) => boolean) => totals([...summable].filter((r) => { const b = byKey.get(r.businessKey!); return !!b && keep(b) }))
+  for (const u of untotalled) {
+    const r = results.find((x) => x.provider === 'stripe' && x.businessKey === u.businessKey)!
+    if (u.reason === 'duplicate_account') {
+      r.status = r.status === 'ok' ? 'attention' : r.status
+      r.details.push('The same Stripe account is mapped to more than one business, so its balance is not added to any total.')
+      r.nextStep = 'Map each Stripe account to one business only.'
+    }
+  }
+  const external = [...new Set(businesses.filter((b) => b.external).map((b) => b.organization))].map((organization) => ({ organization, totals: sum((b) => b.organization === organization) }))
   return {
     configured: !!config,
     configErrors: errors,
@@ -83,9 +111,10 @@ export async function buildOverview(opts: { env?: Record<string, string | undefi
     results,
     credentials: Object.fromEntries(PROVIDERS.map((p) => [p, !!credential(p, undefined, env).value])) as Record<ProviderId, boolean>,
     billing: {
-      operating: totals(results.filter((r) => r.businessKey && byKey.get(r.businessKey)?.external === false)),
+      operating: sum((b) => !b.external),
       external,
       testAccounts: results.filter((r) => r.stripe?.mode === 'test').length,
+      untotalled,
     },
     generatedAt: ctx.now().toISOString(),
     cacheSeconds: CACHE_SECONDS,
