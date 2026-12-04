@@ -11,7 +11,7 @@ import { Button } from '@/components/kit/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/kit/card'
 import { Progress } from '@/components/kit/progress'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/kit/tabs'
-import { Table, TBody, TD, TH, THead, TR } from '@/components/kit/table'
+import { DataTable } from '@/components/kit/data-table'
 import { cn } from '@/lib/utils'
 import { useStore, type Run, type TaskStatus } from '@/store'
 
@@ -129,11 +129,14 @@ export function RunView({ run, height = 440 }: { run: Run; height?: number }) {
           <TabsContent value="graph"><WorkflowGraph tasks={run.tasks} run={run} height={height} /></TabsContent>
           <TabsContent value="tasks">
             <div className="scroll-thin overflow-y-auto rounded-md border border-border" style={{ maxHeight: height }}>
-              <Table><THead><TR><TH>Task</TH><TH>Group</TH><TH>Agent</TH><TH>Depends on</TH><TH className="text-right">Cost</TH><TH>Status</TH></TR></THead>
-                <TBody>{run.tasks.map((t) => { const s = run.state[t.id].status; return (
-                  <TR key={t.id}><TD className="font-medium">{t.name}</TD><TD className="text-muted-foreground">{t.group}</TD><TD><AgentChip id={t.agentId} /></TD><TD className="num font-mono text-[11px] text-muted-foreground">{t.deps.join(', ') || 'None'}</TD><TD className="num text-right font-mono">${t.cost.toFixed(2)}</TD>
-                    <TD><Badge variant={s === 'done' ? 'success' : s === 'running' ? 'primary' : s === 'awaiting' ? 'warning' : s === 'error' ? 'danger' : 'default'}>{s === 'awaiting' ? 'Needs approval' : s === 'pending' ? 'Queued' : s[0].toUpperCase() + s.slice(1)}</Badge></TD></TR>) })}</TBody>
-              </Table>
+              <DataTable label="Workflow tasks" data={run.tasks} columns={[
+                { key: 'name', header: 'Task', className: 'font-medium' },
+                { key: 'group', header: 'Group', className: 'text-muted-foreground' },
+                { key: 'agentId', header: 'Agent', render: (_, t) => <AgentChip id={t.agentId} /> },
+                { key: 'deps', header: 'Depends on', className: 'num font-mono text-[11px] text-muted-foreground', render: (_, t) => t.deps.join(', ') || 'None' },
+                { key: 'cost', header: 'Cost', className: 'num text-right font-mono', render: (_, t) => `$${t.cost.toFixed(2)}` },
+                { key: 'status', header: 'Status', render: (_, t) => { const s = run.state[t.id].status; return <Badge variant={s === 'done' ? 'success' : s === 'running' ? 'primary' : s === 'awaiting' ? 'warning' : s === 'error' ? 'danger' : 'default'}>{s === 'awaiting' ? 'Needs approval' : s === 'pending' ? 'Queued' : s[0].toUpperCase() + s.slice(1)}</Badge> } },
+              ]} />
             </div>
           </TabsContent>
         </Tabs>

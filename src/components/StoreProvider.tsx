@@ -5,6 +5,8 @@ import { fromSnapshot, useStore, type Route } from '@/store'
 import type { Snapshot } from '@/server/snapshot'
 import type { Role } from '@/lib/roles'
 import { setPrefAction, setTimeZoneAction } from '@/app/actions'
+import type { RealtimeConfig } from '@/server/realtime'
+import { LiveUpdates, realtimeLive } from '@/components/LiveUpdates'
 
 function routeFromPath(path: string): Route {
   const parts = path.split('/').filter(Boolean)
@@ -15,9 +17,10 @@ function routeFromPath(path: string): Route {
 /**
  * Puts the server snapshot into the client store before children render (so SSR and the first
  * client render agree), keeps it in sync on every router.refresh(), and runs the tick loop that
- * advances simulated runs on the server and picks up changes made elsewhere (other tabs, MCP).
+ * advances simulated runs on the server. Changes made elsewhere (other tabs, MCP, the database itself)
+ * arrive through Neon Realtime (LiveUpdates) when it is set up, and through the tick loop otherwise.
  */
-export function StoreProvider({ snapshot, prefs, mcpUrl, publicMcpUrl = null, auth = false, role = 'admin', children }: { auth?: boolean; role?: Role; snapshot: Snapshot; prefs: { theme?: "light" | "dark"; scenario: "actual" | "sim"; simOpen: boolean }; mcpUrl: string; publicMcpUrl?: string | null; children: React.ReactNode }) {
+export function StoreProvider({ snapshot, prefs, mcpUrl, publicMcpUrl = null, auth = false, role = 'admin', realtime = null, children }: { auth?: boolean; role?: Role; realtime?: RealtimeConfig | null; snapshot: Snapshot; prefs: { theme?: "light" | "dark"; scenario: "actual" | "sim"; simOpen: boolean }; mcpUrl: string; publicMcpUrl?: string | null; children: React.ReactNode }) {
   const router = useRouter()
   const pathname = usePathname()
   const route = routeFromPath(pathname)
@@ -63,7 +66,8 @@ export function StoreProvider({ snapshot, prefs, mcpUrl, publicMcpUrl = null, au
     if (tz && tz !== snapshot.settings.timeZone) void setTimeZoneAction(tz)
   }, [snapshot.settings.timeZone])
 
-  // Tick loop: ~1s while simulated work is running, ~3s otherwise; paused in background tabs.
+  // Tick loop: ~1s while simulated work is running, ~3s otherwise (~30s while live updates are
+  // connected, as a safety net); paused in background tabs.
   React.useEffect(() => {
     let stopped = false
     let timer: ReturnType<typeof setTimeout>
@@ -81,11 +85,11 @@ export function StoreProvider({ snapshot, prefs, mcpUrl, publicMcpUrl = null, au
           }
         } catch { /* server restarting; try again next tick */ }
       }
-      timer = setTimeout(loop, busy ? 1000 : 3000)
+      timer = setTimeout(loop, busy ? 1000 : realtimeLive() ? 30_000 : 3000)
     }
     timer = setTimeout(loop, 800)
     return () => { stopped = true; clearTimeout(timer) }
   }, [router])
 
-  return <>{children}</>
+  return <><LiveUpdates config={realtime} />{children}</>
 }

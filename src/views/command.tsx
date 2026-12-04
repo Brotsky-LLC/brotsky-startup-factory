@@ -11,12 +11,13 @@ import { Input, Field } from '@/components/kit/input'
 import { Switch } from '@/components/kit/switch'
 import { Select } from '@/components/kit/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/kit/tabs'
-import { Table, TBody, TD, TH, THead, TR } from '@/components/kit/table'
+import { DataTable } from '@/components/kit/data-table'
 import { STAGE_PHASE, type Business } from '@/data/core'
 import { requestedMonthlyBudget } from '@/data/misc'
 import { autonomyScore, bizCost, hasHistory, isCommercial, isOperating, series, simCustomers, simMrr, totals } from '@/lib/metrics'
 import { cn, num, usd } from '@/lib/utils'
 import { useIsAdmin, useStore } from '@/store'
+import { InlineMarkdown, Markdown } from '@/components/markdown'
 
 export const useScoped = () => {
   const { businesses, scope } = useStore()
@@ -143,7 +144,7 @@ export function useBriefing(): Briefing {
 }
 
 function BriefList({ items }: { items: string[] }) {
-  return <ul className="space-y-1">{items.map((x, i) => <li key={i} className="flex gap-2"><span className="mt-[7px] size-1 shrink-0 rounded-full bg-muted-foreground" />{x}</li>)}</ul>
+  return <ul className="space-y-1">{items.map((x, i) => <li key={i} className="flex gap-2"><span className="mt-[7px] size-1 shrink-0 rounded-full bg-muted-foreground" /><span className="min-w-0"><InlineMarkdown>{x}</InlineMarkdown></span></li>)}</ul>
 }
 
 /** Placeholder for a chart that has no data yet: says what is missing and how it gets filled. */
@@ -251,27 +252,17 @@ function PortfolioSummary({ rows, sim }: { rows: Business[]; sim: boolean }) {
   return (
     <>
       <div className="hidden md:block">
-        <Table>
-          <THead><TR><TH>Business</TH><TH>Stage</TH><TH>Health</TH><TH className="text-right">MRR</TH><TH className="text-right">Op. cost</TH><TH className="text-right">Profit</TH><TH className="text-right">Customers</TH><TH className="text-right">Founder h/wk</TH><TH>Autonomy</TH></TR></THead>
-          <TBody>
-            {rows.map((b) => {
-              const cost = bizCost(b)
-              return (
-                <TR key={b.id} className="cursor-pointer" onClick={() => nav('business', b.id)}>
-                  <TD className="py-1.5"><button className="flex max-w-[260px] items-center gap-2 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-ring" onClick={(e) => { e.stopPropagation(); nav('business', b.id) }}><BizMark biz={b} size={20} /><span className="min-w-0"><span className="flex items-center gap-1.5 font-medium">{b.name}{b.simulated && <Badge variant="sim">Sim</Badge>}</span><span className="block truncate text-[11px] text-muted-foreground">{b.tagline}</span></span></button></TD>
-                  <TD className="py-1.5"><StageBadge stage={b.stage} /></TD>
-                  <TD className="py-1.5"><HealthDot health={b.health} /></TD>
-                  <TD className="py-1.5 text-right"><RevenueCell b={b} /></TD>
-                  <TD className="num py-1.5 text-right font-mono">{cost === null ? <span className="text-muted-foreground">—</span> : usd(cost)}</TD>
-                  <TD className="py-1.5 text-right"><ProfitCell b={b} sim={sim} /></TD>
-                  <TD className="py-1.5 text-right"><RevenueCell b={b} kind="customers" /></TD>
-                  <TD className="num py-1.5 text-right font-mono">{b.founderHours ?? <span className="text-muted-foreground">—</span>}</TD>
-                  <TD className="py-1.5"><AutonomyBadge level={b.autonomy} /></TD>
-                </TR>
-              )
-            })}
-          </TBody>
-        </Table>
+        <DataTable label="Portfolio businesses" data={rows} onRowClick={(b) => nav('business', b.id)} columns={[
+            { key: 'name', header: 'Business', className: 'py-1.5', render: (_, b) => <button className="flex max-w-[260px] items-center gap-2 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-ring" onClick={(e) => { e.stopPropagation(); nav('business', b.id) }}><BizMark biz={b} size={20} /><span className="min-w-0"><span className="flex items-center gap-1.5 font-medium">{b.name}{b.simulated && <Badge variant="sim">Sim</Badge>}</span><span className="block truncate text-[11px] text-muted-foreground">{b.tagline}</span></span></button> },
+            { key: 'stage', header: 'Stage', className: 'py-1.5', render: (_, b) => <StageBadge stage={b.stage} /> },
+            { key: 'health', header: 'Health', className: 'py-1.5', render: (_, b) => <HealthDot health={b.health} /> },
+            { key: 'mrr', header: 'MRR', className: 'py-1.5 text-right', render: (_, b) => <RevenueCell b={b} /> },
+            { key: 'cost', header: 'Op. cost', className: 'num py-1.5 text-right font-mono', render: (_, b) => { const cost = bizCost(b); return cost === null ? <span className="text-muted-foreground">—</span> : usd(cost) } },
+            { key: 'profit', header: 'Profit', className: 'py-1.5 text-right', render: (_, b) => <ProfitCell b={b} sim={sim} /> },
+            { key: 'customers', header: 'Customers', className: 'py-1.5 text-right', render: (_, b) => <RevenueCell b={b} kind="customers" /> },
+            { key: 'founderHours', header: 'Founder h/wk', className: 'num py-1.5 text-right font-mono', render: (_, b) => b.founderHours ?? <span className="text-muted-foreground">—</span> },
+            { key: 'autonomy', header: 'Autonomy', className: 'py-1.5', render: (_, b) => <AutonomyBadge level={b.autonomy} /> },
+          ]} />
       </div>
       <ul className="md:hidden">
         {rows.map((b) => {
@@ -364,7 +355,7 @@ export function CommandCenter() {
         ) : brief.kind === 'ai' && brief.doc ? (
           <AIBrief title="Daily executive briefing" footer={<><Button variant="outline" size="xs" onClick={() => nav('executive-briefing')}>Read the full briefing<ArrowRight /></Button><span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">{brief.doc.date}<SourceBadge source={brief.doc.source} runId={brief.doc.sourceRunId} /></span></>}>
             <p className="font-medium">{brief.doc.title}</p>
-            <p>{brief.doc.summary}</p>
+            <p><InlineMarkdown>{brief.doc.summary}</InlineMarkdown></p>
           </AIBrief>
         ) : (
           // With no briefing yet, phones lead with the attention list instead of an empty card.
@@ -506,27 +497,17 @@ export function BusinessTable({ rows }: { rows: Business[] }) {
   const demo = useDemo()
   const sim = scenario === 'sim' && demo
   return (
-    <Table>
-      <THead><TR><TH>Business</TH><TH>Lifecycle stage</TH><TH className="text-right">MRR</TH><TH className="text-right">Operating cost</TH><TH className="text-right">Profit</TH><TH>Growth</TH><TH className="text-right">Customers</TH><TH>Health</TH><TH>Autonomy</TH></TR></THead>
-      <TBody>
-        {rows.map((b) => {
-          const cost = bizCost(b)
-          return (
-            <TR key={b.id} className="cursor-pointer" onClick={() => nav('business', b.id)}>
-              <TD><div className="flex items-center gap-2.5"><BizMark biz={b} size={24} /><div className="min-w-0"><div className="flex items-center gap-1.5 font-medium">{b.name}{b.simulated && <Badge variant="sim">Sim</Badge>}</div><div className="truncate text-[11.5px] text-muted-foreground">{b.tagline}</div></div></div></TD>
-              <TD><StageBadge stage={b.stage} /></TD>
-              <TD className="text-right"><RevenueCell b={b} /></TD>
-              <TD className="num text-right font-mono">{cost === null ? <span className="text-muted-foreground">Not recorded</span> : usd(cost)}</TD>
-              <TD className="text-right"><ProfitCell b={b} sim={sim} /></TD>
-              <TD className="text-muted-foreground">{b.kind === 'internal' ? 'Internal value' : 'No verified base'}</TD>
-              <TD className="text-right"><RevenueCell b={b} kind="customers" /></TD>
-              <TD><HealthDot health={b.health} /></TD>
-              <TD><AutonomyBadge level={b.autonomy} /></TD>
-            </TR>
-          )
-        })}
-      </TBody>
-    </Table>
+    <DataTable label="Businesses" data={rows} onRowClick={(b) => nav('business', b.id)} columns={[
+      { key: 'name', header: 'Business', render: (_, b) => <div className="flex items-center gap-2.5"><BizMark biz={b} size={24} /><div className="min-w-0"><div className="flex items-center gap-1.5 font-medium">{b.name}{b.simulated && <Badge variant="sim">Sim</Badge>}</div><div className="truncate text-[11.5px] text-muted-foreground">{b.tagline}</div></div></div> },
+      { key: 'stage', header: 'Lifecycle stage', render: (_, b) => <StageBadge stage={b.stage} /> },
+      { key: 'mrr', header: 'MRR', className: 'text-right', render: (_, b) => <RevenueCell b={b} /> },
+      { key: 'cost', header: 'Operating cost', className: 'num text-right font-mono', render: (_, b) => { const cost = bizCost(b); return cost === null ? <span className="text-muted-foreground">Not recorded</span> : usd(cost) } },
+      { key: 'profit', header: 'Profit', className: 'text-right', render: (_, b) => <ProfitCell b={b} sim={sim} /> },
+      { key: 'growth', header: 'Growth', className: 'text-muted-foreground', render: (_, b) => b.kind === 'internal' ? 'Internal value' : 'No verified base' },
+      { key: 'customers', header: 'Customers', className: 'text-right', render: (_, b) => <RevenueCell b={b} kind="customers" /> },
+      { key: 'health', header: 'Health', render: (_, b) => <HealthDot health={b.health} /> },
+      { key: 'autonomy', header: 'Autonomy', render: (_, b) => <AutonomyBadge level={b.autonomy} /> },
+    ]} />
   )
 }
 
@@ -548,8 +529,8 @@ export function ExecutiveBriefing() {
             {b.kind === 'ai' && b.doc && (
               <section className="space-y-2">
                 <div className="flex flex-wrap items-center gap-2"><h2 className="text-sm font-semibold">{b.doc.title}</h2><SourceBadge source={b.doc.source} runId={b.doc.sourceRunId} /></div>
-                <p className="text-[13px] font-medium leading-relaxed">{b.doc.summary}</p>
-                <div className="max-w-[72ch] whitespace-pre-wrap text-[13px] leading-relaxed">{b.doc.body}</div>
+                <p className="text-[13px] font-medium leading-relaxed"><InlineMarkdown>{b.doc.summary}</InlineMarkdown></p>
+                <Markdown className="max-w-[72ch] text-[13px] leading-relaxed">{b.doc.body}</Markdown>
               </section>
             )}
             {b.kind === 'demo' && rg?.kind === 'owned' && (
@@ -644,14 +625,14 @@ export function Approvals() {
               <Card>
                 <CardHeader className="items-start"><div className="min-w-0"><div className="label-caps mb-1">{sel.type}</div><h2 className="text-base font-semibold leading-snug">{sel.title}</h2></div>{sel.simulated && <Badge variant="sim">Simulated scenario</Badge>}</CardHeader>
                 <CardContent className="space-y-4">
-                  <DL rows={[['Requesting agent', <AgentChip id={sel.agentId} />], ['Affected business', <BizName id={sel.biz} />], ['Estimated cost', <span className="num font-mono font-medium">{usd(sel.cost, { cents: true })}</span>], ['Expected benefit', sel.benefit]]} />
+                  <DL rows={[['Requesting agent', <AgentChip id={sel.agentId} />], ['Affected business', <BizName id={sel.biz} />], ['Estimated cost', <span className="num font-mono font-medium">{usd(sel.cost, { cents: true })}</span>], ['Expected benefit', <InlineMarkdown key="benefit">{sel.benefit}</InlineMarkdown>]]} />
                   <div className="grid gap-4 md:grid-cols-2">
-                    <section><h3 className="label-caps mb-1.5">Rationale</h3><p className="text-[12.5px] leading-relaxed">{sel.rationale}</p></section>
+                    <section><h3 className="label-caps mb-1.5">Rationale</h3><Markdown className="text-[12.5px] leading-relaxed">{sel.rationale}</Markdown></section>
                     <section><h3 className="label-caps mb-1.5">Supporting evidence</h3><BriefList items={sel.evidence} /></section>
                     <section><h3 className="label-caps mb-1.5">Risks</h3><BriefList items={sel.risks} /></section>
                     <section><h3 className="label-caps mb-1.5">Alternatives</h3><BriefList items={sel.alternatives} /></section>
                   </div>
-                  <div className="rounded-md border border-border bg-subtle p-3 text-[12.5px]"><span className="label-caps mr-2">If you do nothing</span>{sel.noAction}</div>
+                  <div className="rounded-md border border-border bg-subtle p-3 text-[12.5px]"><span className="label-caps mr-2">If you do nothing</span><InlineMarkdown>{sel.noAction}</InlineMarkdown></div>
                   {sel.rollback && <div className="flex items-start gap-2 text-xs text-muted-foreground"><RotateCcw className="mt-0.5 size-3.5 shrink-0" /><span><b className="font-medium text-foreground">Rollback.</b> {sel.rollback}</span></div>}
                   {sel.note && <div className="text-xs text-muted-foreground">Your note: {sel.note}</div>}
                 </CardContent>
@@ -707,12 +688,16 @@ export function Approvals() {
         <TabsContent value="limits">
           <Card>
             <CardHeader><CardTitle>Agent spending limits and permission boundaries</CardTitle><span className="text-[11.5px] text-muted-foreground">Monthly AI and tool spend per agent. Edit a limit to change it.</span></CardHeader>
-            <Table><THead><TR><TH>Agent</TH><TH>Autonomy</TH><TH className="text-right">Spent</TH><TH>Monthly limit</TH><TH>Utilization</TH><TH>Always needs approval</TH></TR></THead>
-              <TBody>{agents.length === 0 && <TR><TD colSpan={6}><Empty title="No agent roles adopted yet">Adopt agent roles during setup or under AI Workforce. Each gets a monthly limit here.</Empty></TD></TR>}{agents.map((a) => { const u = a.spentMo === null ? null : Math.round((a.spentMo / a.spendLimit) * 100); return (
-                <TR key={a.id}><TD><AgentChip id={a.id} className="font-medium" /></TD><TD><AutonomyBadge level={a.autonomy} /></TD><TD className="num text-right font-mono">{usd(a.spentMo)}</TD>
-                  <TD><Input aria-label={`Limit for ${a.role}`} id={`al-${a.id}`} type="number" className="h-7 w-20" value={a.spendLimit} onChange={(e) => updateAgent(a.id, { spendLimit: Math.max(1, Number(e.target.value)) })} /></TD>
-                  <TD>{u === null ? <span className="text-[11px] text-muted-foreground">No spend recorded</span> : <div className="flex items-center gap-2"><div className="h-1 w-20 overflow-hidden rounded-full bg-border"><div className={cn('h-full', u > 85 ? 'bg-danger' : u > 65 ? 'bg-warning' : 'bg-success')} style={{ width: `${Math.min(100, u)}%` }} /></div><span className="num font-mono text-[11px]">{u}%</span></div>}</TD>
-                  <TD className="max-w-xs text-xs text-muted-foreground">{a.approvalRules.join(' · ')}</TD></TR>) })}</TBody></Table>
+            <DataTable label="Agent spending limits" data={agents}
+              emptyState={<Empty title="No agent roles adopted yet">Adopt agent roles during setup or under AI Workforce. Each gets a monthly limit here.</Empty>}
+              columns={[
+                { key: 'id', header: 'Agent', render: (_, a) => <AgentChip id={a.id} className="font-medium" /> },
+                { key: 'autonomy', header: 'Autonomy', render: (_, a) => <AutonomyBadge level={a.autonomy} /> },
+                { key: 'spentMo', header: 'Spent', className: 'num text-right font-mono', render: (_, a) => usd(a.spentMo) },
+                { key: 'spendLimit', header: 'Monthly limit', render: (_, a) => <Input aria-label={`Limit for ${a.role}`} id={`al-${a.id}`} type="number" className="h-7 w-20" value={a.spendLimit} onChange={(e) => updateAgent(a.id, { spendLimit: Math.max(1, Number(e.target.value)) })} /> },
+                { key: 'utilization', header: 'Utilization', render: (_, a) => { const u = a.spentMo === null ? null : Math.round((a.spentMo / a.spendLimit) * 100); return u === null ? <span className="text-[11px] text-muted-foreground">No spend recorded</span> : <div className="flex items-center gap-2"><div className="h-1 w-20 overflow-hidden rounded-full bg-border"><div className={cn('h-full', u > 85 ? 'bg-danger' : u > 65 ? 'bg-warning' : 'bg-success')} style={{ width: `${Math.min(100, u)}%` }} /></div><span className="num font-mono text-[11px]">{u}%</span></div> } },
+                { key: 'approvalRules', header: 'Always needs approval', className: 'max-w-xs text-xs text-muted-foreground', render: (_, a) => a.approvalRules.join(' · ') },
+              ]} />
           </Card>
         </TabsContent>
         <TabsContent value="audit">
@@ -733,7 +718,7 @@ export function ActivityFeed({ bizId, limit }: { bizId?: string; limit?: number 
     <div>{list.map((a) => (
       <div key={a.id} className="flex items-start gap-2.5 border-b border-border px-3.5 py-2 text-[12.5px] last:border-0">
         <span className="num w-[58px] shrink-0 font-mono text-[11px] text-muted-foreground">{a.time}</span><StatusDot kind={a.kind} />
-        <div className="min-w-0 flex-1"><span>{a.text}</span>{a.simulated && <Badge variant="sim" className="ml-1.5">Sim</Badge>}<div className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[11.5px] text-muted-foreground"><AgentChip id={a.agentId} />{!bizId && <BizName id={a.biz} />}</div></div>
+        <div className="min-w-0 flex-1"><span><InlineMarkdown>{a.text}</InlineMarkdown></span>{a.simulated && <Badge variant="sim" className="ml-1.5">Sim</Badge>}<div className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[11.5px] text-muted-foreground"><AgentChip id={a.agentId} />{!bizId && <BizName id={a.biz} />}</div></div>
       </div>))}</div>
   )
 }

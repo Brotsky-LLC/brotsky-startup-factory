@@ -120,9 +120,22 @@ The app shows the exact, current instructions per client, with sources, in onboa
 
 **Public URL for local development.** `npm run tunnel` runs `ngrok http ${APP_PORT:-3000}`. While it runs, the connect instructions use the public URL. Note that ngrok's local inspector (`http://127.0.0.1:4040`) records full request URLs, including any token URL.
 
+### Routines: one hourly task per AI
+
+Routines live in the factory. Each AI client gets one scheduled task that runs every hour with the same runner prompt (copy it from **AI Control → Routine setup**):
+
+1. `check_in` lists the AI's own open runs, the routines due now with their last runs, and what comes next. No run id needed.
+2. `start_run` claims a due routine. Only one run per routine can be open, so two AIs never run the same routine at once.
+3. `set_run_status` reports `working` (with the current step), `blocked` (with what is missing and who can unblock it) or `waiting_approval`. A blocked run notifies the founder.
+4. `finish_run` closes the run with an outcome (`done`, `skipped`, `failed`, `partial`) and a note for the next run. The factory computes the next due time from the routine's schedule text in the company time zone (`src/lib/cadence.ts`).
+
+A claim lasts the routine's `max_minutes` (45 by default) and every status update or allowed tool call renews it. A run with no activity past its claim is marked abandoned and the routine is due again. Failed or partial runs are retried within the hour, up to twice in a row. Routines still set up as their own scheduled tasks keep working.
+
+Any connected AI can also manage routines, with or without a run: `list_routines` and `get_routine` read them, and `propose_routine`, `propose_routine_change` and `propose_routine_removal` file an approval that carries the exact change. Nothing changes until the founder approves it in the Approval Center; approving applies that change (removing a built-in routine returns it to the template library). Company setup cannot be changed this way.
+
 ### What the MCP enforces
 
-- `start_run` returns `stop` or `go`. A `go` comes with a run id and the exact tools that run may use. Every other tool call needs that run id.
+- `start_run` returns `stop` or `go`. A `go` comes with a run id and the exact tools that run may use. Every other tool call except `check_in` needs that run id.
 - Calls are refused when the run is closed or belongs to another client, the tool is not on the routine's list, the autonomy level is too low, the client is read-only, or emergency stop is on.
 - Revenue, customers and paid conversions are never writable. Stage moves pass the same gate as the UI. Costs are labeled `actual` or `estimate`.
 - There is no approve tool. Requests land in the Approval Center for the founder.
@@ -132,21 +145,18 @@ The app shows the exact, current instructions per client, with sources, in onboa
 
 ## Deploy
 
-The app runs on Vercel with a Neon Postgres database. `vercel.json` sets the framework, and nothing else is special.
+The app runs on Vercel with a Neon Postgres database. `vercel.json` sets the build command for production and previews.
 
 1. **Project.** Create a Vercel project and link it: `vercel link`. You can connect the GitHub repository for automatic deploys or deploy from the CLI with `vercel deploy --prod`.
 2. **Database.** Add Neon from the Vercel Marketplace (Storage → Neon, or `vercel integration add neon`). This sets `DATABASE_URL` (pooled) and `DATABASE_URL_UNPOOLED`. On Vercel the app keeps a small pool and turns prepared statements off, so the pooled URL works.
-3. **Migrations.** Run them yourself, against the direct connection, whenever a release adds one. They never run during the build:
-   ```bash
-   vercel env pull .env.production.local --environment production
-   DATABASE_URL="<DATABASE_URL_UNPOOLED from that file>" npm run db:migrate
-   rm .env.production.local
-   ```
-   A new database starts empty and opens on onboarding. Never run `db:reset` or `db:seed:demo` against it.
+3. **Migrations.** Enable Vercel system environment variables. After compiling a production build, Vercel runs `npm run db:migrate` with Production's `DATABASE_URL_UNPOOLED`. A migration failure fails the build and blocks the release. Preview builds skip the migration. The **Database release** GitHub Actions workflow runs the same build command against a disposable Postgres database. Keep production migrations compatible with the live version until the new build takes over. A new database starts empty and opens on onboarding. Never run `db:reset` or `db:seed:demo` against it.
 4. **Sign-in.** Add `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` and `CLERK_SECRET_KEY` to the project (`vercel env add`). Preview deployments can use a Clerk development instance. For a custom domain, create a Clerk **production** instance, add the DNS records it lists under **Domains** (a `clerk.` CNAME for the sign-in API, plus `accounts.` and the email records), and use its `pk_live_`/`sk_live_` keys in Production. Turn on **Restricted** sign-up mode in that instance too. Without the keys every page answers `503`. `FACTORY_AUTH=off` is ignored on Vercel.
 5. **Domain.** `vercel domains add <your domain> <project>` prints the record to create. With Cloudflare, set the CNAME to **DNS only** so Vercel can issue the certificate.
+6. **Live updates (optional).** Open pages update within a moment when any row changes, through [Neon Realtime](https://neon.com/docs/realtime/overview) (public beta). It needs Postgres 18 in a supported region (such as AWS us-east-1), with no IP Allow or Private Networking. In the Neon Console open the database, then **Realtime → Enable Realtime**. Enabling turns on logical replication for the whole project and restarts its computes once. Add the endpoint URL as `NEON_REALTIME_URL` and the copied secret as `NEON_REALTIME_SECRET` (`vercel env add`), then redeploy. Without them, pages poll every 3 seconds instead.
 
 The MCP endpoint is then `https://<your domain>/api/mcp`, and the connect instructions use that address automatically. MCP requests are capped at 60 seconds. Open tabs drive `/api/tick`, so no cron job or background worker is needed.
+
+How live updates work: every committed change to a factory table moves `settings.version` through a database trigger (`drizzle/0013_realtime_change_feed.sql`), including changes made outside the app. Each open page holds one Neon Realtime live query on that counter and refreshes its data when it moves. The browser receives only the Realtime URL and a short-lived sealed query for that one read-only query. The secret stays on the server, and `/api/realtime` renews the sealed query for signed-in users. While the live query is connected, `/api/tick` polling slows to every 30 seconds, except while simulated runs are in progress.
 
 ## What is real and what is simulated
 

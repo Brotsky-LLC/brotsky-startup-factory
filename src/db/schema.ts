@@ -17,6 +17,7 @@ import type { Claim, CriterionKey, OppStatus, WeeklyRecord } from '@/data/opport
 import type { Approval, ExpStatus, Integration, McpServer } from '@/data/misc'
 import type { Playbook, TaskDef } from '@/data/workflows'
 import type { ClientId, RoutineSpec, ToolMode } from '@/data/control'
+import type { RoutineAction } from '@/server/routine-admin'
 
 const created = () => timestamp({ withTimezone: true }).notNull().defaultNow()
 
@@ -234,6 +235,8 @@ export const approvals = pgTable('approvals', {
   simulated: boolean().notNull().default(false),
   /** Who filed it: 'seed', 'founder', 'engine' or an AI client id via MCP. */
   source: text().notNull().default('seed'),
+  /** The exact change this approval makes when approved (routine create, update or removal over the MCP). */
+  action: jsonb().$type<RoutineAction>(),
   createdAt: created(),
 })
 
@@ -323,8 +326,18 @@ export const routines = pgTable('routines', {
   setupDone: boolean().notNull().default(false),
   /** Tools start_run hands out, the steps, what it writes and when it runs. */
   spec: jsonb().$type<RoutineSpec>(),
+  /** When the routine is next due, computed from `schedule` (src/lib/cadence.ts). Null = not computed yet. */
+  nextDueAt: timestamp({ withTimezone: true }),
+  lastRunAt: timestamp({ withTimezone: true }),
+  lastOutcome: text().$type<RunOutcome>(),
+  /** How long one claim lasts without a status update before the run counts as abandoned. */
+  maxMinutes: integer().notNull().default(45),
+  /** Higher runs first within one runner check-in. */
+  priority: integer().notNull().default(0),
+  /** Bumped when the instructions, tools or schedule change. Each run records the version it ran. */
+  version: integer().notNull().default(1),
   ...templateState(),
-})
+}, (r) => [index('routines_next_due_idx').on(r.nextDueAt)])
 
 export const aiClients = pgTable('ai_clients', {
   id: text().$type<ClientId>().primaryKey(),
@@ -541,7 +554,16 @@ export const workflowRuns = pgTable('workflow_runs', {
   tickedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
 })
 
-/** Routine runs started by an AI client through the Factory MCP (start_run). */
+export type RunOutcome = 'done' | 'skipped' | 'failed' | 'partial'
+/** What an open run is doing right now, reported by the AI with set_run_status. */
+export type RunState = 'claimed' | 'working' | 'blocked' | 'waiting_approval'
+export type RunNeeds = 'founder' | 'another_ai' | 'retry_later'
+
+/**
+ * Routine runs started by an AI client through the Factory MCP (start_run). A run is also the claim:
+ * at most one run per routine is open (status 'running') at a time, and it holds a lease that status
+ * updates renew. A run whose lease runs out is marked 'abandoned' and the routine is due again.
+ */
 export const routineRuns = pgTable('routine_runs', {
   id: text().primaryKey(),
   routineId: text().notNull(),
@@ -549,11 +571,38 @@ export const routineRuns = pgTable('routine_runs', {
   accountId: text(),
   autonomy: integer().$type<Autonomy>().notNull(),
   allowedTools: jsonb().$type<string[]>().notNull(),
-  status: text().$type<'running' | 'finished' | 'stopped'>().notNull(),
+  status: text().$type<'running' | 'finished' | 'stopped' | 'abandoned'>().notNull(),
   summary: text(),
   startedAt: created(),
   finishedAt: timestamp({ withTimezone: true }),
-})
+  /** Live status while open. Null once the run has ended. */
+  state: text().$type<RunState>(),
+  currentStep: text(),
+  progress: integer(),
+  blockedOn: text(),
+  needs: text().$type<RunNeeds>(),
+  statusAt: timestamp({ withTimezone: true }),
+  leaseExpiresAt: timestamp({ withTimezone: true }),
+  /** The due slot this run satisfies (the routine's next_due_at when it was claimed). */
+  dueAt: timestamp({ withTimezone: true }),
+  outcome: text().$type<RunOutcome>(),
+  /** The AI's note for whoever runs this routine next. */
+  nextNote: text(),
+  routineVersion: integer(),
+}, (t) => [
+  uniqueIndex('routine_runs_one_open').on(t.routineId).where(sql`${t.status} = 'running'`),
+  index('routine_runs_routine_idx').on(t.routineId, t.startedAt),
+])
+
+/** One row per runner check-in (the hourly check_in call), so the factory can tell when a runner goes quiet. */
+export const runnerCheckins = pgTable('runner_checkins', {
+  seq: bigserial({ mode: 'number' }).primaryKey(),
+  clientId: text().notNull(),
+  accountId: text(),
+  at: created(),
+  dueCount: integer().notNull(),
+  openCount: integer().notNull(),
+}, (t) => [index('runner_checkins_client_idx').on(t.clientId, t.at)])
 
 export const routineRunSteps = pgTable('routine_run_steps', {
   seq: bigserial({ mode: 'number' }).primaryKey(),

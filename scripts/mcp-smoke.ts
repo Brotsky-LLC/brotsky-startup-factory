@@ -8,6 +8,10 @@
  *   npm run mcp:smoke -- --keep       leaves the pending "Test Co" records for a review walkthrough
  *   MCP_URL=http://localhost:3001/api/mcp npm run mcp:smoke
  *
+ * It also walks the hourly runner loop with a temporary routine: check_in lists what is due, start_run
+ * claims it (a second claim is refused), set_run_status reports working and blocked, finish_run sets
+ * the next due time, and a run whose claim runs out is marked abandoned.
+ *
  * It writes only obviously fake records ("Test Co", "Test Client"). The audit log keeps its
  * entries: it is append-only by design. `npm run db:reset` empties everything.
  */
@@ -44,9 +48,11 @@ async function main() {
   const [before] = await sql<{ claude: Date | null; cursor: Date | null; stop: boolean; brief: string }[]>`
     select (select last_seen_at from ai_clients where id = 'claude-code') as claude, (select last_seen_at from ai_clients where id = 'other') as cursor,
            (select emergency_stop from settings where id = 1) as stop, (select state from routines where id = 'r-brief') as brief`
+  const [setupBefore] = await sql<{ next_due_at: Date | null; last_run_at: Date | null; last_outcome: string | null }[]>`select next_due_at, last_run_at, last_outcome from routines where id = 'r-setup'`
   const [marks] = await sql<{ a: number; n: number }[]>`select coalesce((select max(seq) from activity), 0)::int as a, coalesce((select max(seq) from notes), 0)::int as n`
   const tokens = [await tempToken('claude-code'), await tempToken('other')]
   const runIds: string[] = []
+  const approvalIds: string[] = []
   try {
     check((await post()).status === 401, 'A call without a token is rejected')
     check((await post('bsf_wrong')).status === 401, 'A wrong token is rejected')
@@ -98,11 +104,87 @@ async function main() {
     // Setup runs in whichever client the founder connected.
     const cursor = await connect(tokens[1].token)
     const cRun = json(await cursor.callTool({ name: 'start_run', arguments: { routine_id: 'r-setup' } }))
-    check(cRun.status === 'go', 'Another connected client (Other) can run company setup too')
-    runIds.push(cRun.run_id)
+    check(cRun.status === 'stop' && /already claimed/.test(cRun.reason), 'A second AI cannot claim a routine another AI is running', cRun.reason)
+    const again = json(await claude.callTool({ name: 'start_run', arguments: { routine_id: 'r-setup' } }))
+    check(again.status === 'stop' && again.reason.includes(R), 'The same AI is pointed back to its open run instead of opening a second', again.reason)
     const steal = await cursor.callTool({ name: 'get_setup_status', arguments: { run_id: R } })
     check(Boolean(steal.isError) && /belongs to/.test(text(steal)), 'A client cannot use another client’s run', text(steal))
-    await cursor.callTool({ name: 'finish_run', arguments: { run_id: cRun.run_id, summary: 'Smoke test: nothing created.' } })
+
+    // The hourly runner loop, with a temporary routine assigned to Claude Code.
+    const RT = 'r-smoke-runner'
+    await sql`insert into routines (id, name, schedule, trigger, condition, agent_id, budget, autonomy, enabled, next_run, notify, scope, client_id, state, spec)
+      values (${RT}, 'Smoke runner routine', 'Every 4 hours', 'Schedule', 'Always', 'ops', 0, 2, true, '', 'Briefing', 'Portfolio', 'claude-code', 'adopted',
+              ${sql.json({ when: 'Every 4 hours', writes: 'Nothing (smoke test).', tools: ['start_run', 'finish_run'], steps: ['Do nothing.'] })})`
+    try {
+      const ci = json(await claude.callTool({ name: 'check_in', arguments: {} }))
+      const dueRow = ci.due?.find((d: { routine_id: string }) => d.routine_id === RT)
+      check(ci.status === 'go' && Boolean(dueRow) && dueRow.schedule === 'Every 4 hours', 'check_in lists a new hourly-cadence routine as due, with no run_id needed', JSON.stringify(dueRow))
+      check(ci.your_open_runs?.some((o: { run_id: string }) => o.run_id === R), 'check_in lists the runner’s own open runs first')
+      const other = json(await cursor.callTool({ name: 'check_in', arguments: {} }))
+      check(!other.due?.some((d: { routine_id: string }) => d.routine_id === RT), 'Another AI does not see a routine assigned elsewhere')
+      const [{ n: checkins }] = await sql<{ n: number }[]>`select count(*)::int as n from runner_checkins where at >= ${since}`
+      check(checkins >= 2, 'Each check-in is recorded', `${checkins} check-ins`)
+
+      const claim = json(await claude.callTool({ name: 'start_run', arguments: { routine_id: RT } }))
+      check(claim.status === 'go' && Boolean(claim.claim_expires_at) && claim.allowed_tools.includes('set_run_status'), 'start_run claims the routine with a lease and allows status reports', JSON.stringify({ claim_expires_at: claim.claim_expires_at }))
+      runIds.push(claim.run_id)
+      const after = json(await claude.callTool({ name: 'check_in', arguments: {} }))
+      check(!after.due?.some((d: { routine_id: string }) => d.routine_id === RT), 'A claimed routine is no longer listed as due')
+
+      const vague = await claude.callTool({ name: 'set_run_status', arguments: { run_id: claim.run_id, status: 'blocked', current_step: 'Reading data' } })
+      check(Boolean(vague.isError) && /blocked_on/.test(text(vague)), 'Blocked without saying what is missing is refused', text(vague))
+      const blocked = json(await claude.callTool({ name: 'set_run_status', arguments: { run_id: claim.run_id, status: 'blocked', current_step: 'Reading data', blocked_on: 'Smoke test: pretend a credential is missing', needs: 'founder' } }))
+      const [b] = await sql<{ state: string; blocked_on: string; lease: Date }[]>`select state, blocked_on, lease_expires_at as lease from routine_runs where id = ${claim.run_id}`
+      check(blocked.status === 'blocked' && b.state === 'blocked' && b.lease.getTime() > Date.now() + 20 * 3_600_000, 'set_run_status blocked is stored and holds the claim for a day', JSON.stringify(b))
+      const [note] = await sql<{ n: number }[]>`select count(*)::int as n from notes where seq > ${marks.n} and title like '%blocked%'`
+      check(note.n >= 1, 'A blocked run notifies the founder')
+      check(json(await claude.callTool({ name: 'set_run_status', arguments: { run_id: claim.run_id, status: 'working', current_step: 'Back on it', progress: 50 } })).status === 'working', 'set_run_status working records the current step')
+
+      const fin = json(await claude.callTool({ name: 'finish_run', arguments: { run_id: claim.run_id, outcome: 'skipped', summary: 'Smoke test: nothing to do.', next_note: 'Smoke note for the next run' } }))
+      const hours = (new Date(fin.next_due_at).getTime() - Date.now()) / 3_600_000
+      check(fin.outcome === 'skipped' && hours > 3.9 && hours < 4.1, 'finish_run with an outcome sets the next due time from the schedule', fin.next_due_at)
+      const later = json(await claude.callTool({ name: 'check_in', arguments: {} }))
+      const up = later.upcoming?.find((u: { routine_id: string }) => u.routine_id === RT)
+      check(up?.last_run?.next_note === 'Smoke note for the next run' && up.last_run.outcome === 'skipped', 'check_in shows the last run’s outcome and note', JSON.stringify(up?.last_run))
+
+      await sql`update routines set next_due_at = now() where id = ${RT}`
+      const stale = json(await claude.callTool({ name: 'start_run', arguments: { routine_id: RT } }))
+      runIds.push(stale.run_id)
+      await sql`update routine_runs set lease_expires_at = now() - interval '1 minute' where id = ${stale.run_id}`
+      const swept = json(await claude.callTool({ name: 'check_in', arguments: {} }))
+      const [ab] = await sql<{ status: string }[]>`select status from routine_runs where id = ${stale.run_id}`
+      check(ab.status === 'abandoned' && swept.due?.some((d: { routine_id: string }) => d.routine_id === RT), 'A run whose claim ran out is marked abandoned and the routine is due again', ab.status)
+
+      // Routine management over the MCP: reads are open, every change is an approval that carries it.
+      const listed = json(await claude.callTool({ name: 'list_routines', arguments: {} }))
+      check(listed.routines?.some((r: { id: string }) => r.id === RT), 'list_routines works without a run')
+      const one = json(await claude.callTool({ name: 'get_routine', arguments: { routine_id: RT } }))
+      check(one.id === RT && one.read_as === 'Every 4 hours' && Array.isArray(one.recent_runs), 'get_routine returns the routine with its recent runs')
+      const badSchedule = await claude.callTool({ name: 'propose_routine', arguments: { name: 'Smoke proposed routine', schedule: 'whenever', steps: ['Do nothing.'], reason: 'Smoke test proposal.' } })
+      check(Boolean(badSchedule.isError) && /not understood/.test(text(badSchedule)), 'propose_routine refuses a schedule it cannot read', text(badSchedule))
+      const badTool = await claude.callTool({ name: 'propose_routine', arguments: { name: 'Smoke proposed routine', schedule: 'Every day, 7:00 AM', steps: ['Do nothing.'], tools: ['approve_everything'], reason: 'Smoke test proposal.' } })
+      check(Boolean(badTool.isError) && /Unknown tools/.test(text(badTool)), 'propose_routine refuses tools that do not exist', text(badTool))
+      const created = json(await claude.callTool({ name: 'propose_routine', arguments: { name: 'Smoke proposed routine', schedule: 'Every day, 7:00 AM', steps: ['Do nothing.'], tools: ['get_portfolio_summary'], reason: 'Smoke test proposal.' } }))
+      if (created.approval_id) approvalIds.push(created.approval_id)
+      const [ap] = await sql<{ action: { kind: string; fields: { name: string; clientId: string } } }[]>`select action from approvals where id = ${created.approval_id ?? ''}`
+      check(created.status === 'pending' && ap?.action.kind === 'routine.create' && ap.action.fields.clientId === 'claude-code', 'propose_routine without a run files an approval carrying the new routine, assigned to the asking AI', JSON.stringify(created.change))
+      const [{ n: notCreated }] = await sql<{ n: number }[]>`select count(*)::int as n from routines where name = 'Smoke proposed routine'`
+      check(notCreated === 0, 'Nothing is created before the founder approves')
+      const dup = await claude.callTool({ name: 'propose_routine', arguments: { name: 'Smoke proposed routine', schedule: 'Every day, 7:00 AM', steps: ['Do nothing.'], reason: 'Smoke test proposal again.' } })
+      check(Boolean(dup.isError) && /already waiting/.test(text(dup)), 'The same request is not filed twice', text(dup))
+      const change = json(await claude.callTool({ name: 'propose_routine_change', arguments: { routine_id: RT, schedule: 'Weekdays at 9:00 AM', priority: 5, reason: 'Smoke test change.' } }))
+      if (change.approval_id) approvalIds.push(change.approval_id)
+      check(change.status === 'pending' && change.change?.some((l: string) => l.startsWith('Schedule: Every 4 hours →')), 'propose_routine_change shows the change as before → after', JSON.stringify(change.change))
+      const removal = json(await claude.callTool({ name: 'propose_routine_removal', arguments: { routine_id: RT, reason: 'Smoke test removal.' } }))
+      if (removal.approval_id) approvalIds.push(removal.approval_id)
+      check(removal.status === 'pending', 'propose_routine_removal files an approval')
+      const setupGone = await claude.callTool({ name: 'propose_routine_removal', arguments: { routine_id: 'r-setup', reason: 'Smoke test removal.' } })
+      check(Boolean(setupGone.isError) && /Company setup/.test(text(setupGone)), 'Company setup cannot be removed over the MCP', text(setupGone))
+    } finally {
+      await sql`delete from routine_run_steps where run_id in (select id from routine_runs where routine_id = ${RT})`
+      await sql`delete from routine_runs where routine_id = ${RT}`
+      await sql`delete from routines where id = ${RT}`
+    }
 
     await sql`update settings set emergency_stop = true where id = 1`
     const stopped = await claude.callTool({ name: 'get_setup_status', arguments: { run_id: R } })
@@ -141,6 +223,9 @@ async function main() {
       await sql`update routines set state = 'template', suggested_by = null where id = 'r-brief' and state = 'suggested'`
       await sql`delete from routine_run_steps where run_id = any(${runIds})`
       await sql`delete from routine_runs where id = any(${runIds})`
+      await sql`delete from approvals where id = any(${approvalIds})`
+      await sql`delete from runner_checkins where at >= ${since} and client_id in ('claude-code', 'other')`
+      await sql`update routines set next_due_at = ${setupBefore.next_due_at}, last_run_at = ${setupBefore.last_run_at}, last_outcome = ${setupBefore.last_outcome} where id = 'r-setup'`
       await sql`delete from activity where seq > ${marks.a}`
       await sql`delete from notes where seq > ${marks.n}`
       await sql`delete from mcp_tokens where id = any(${tokens.map((t) => t.id)})`
