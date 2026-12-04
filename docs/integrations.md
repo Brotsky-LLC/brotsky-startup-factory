@@ -87,6 +87,20 @@ next step):
 Use credentials created for Startup Factory. Do not reuse or widen the credentials of other apps or
 connectors (for example an AI client's PRLane connector): those stay separate.
 
+## Engineering and PRLane
+
+Engineering uses the same business mappings and per-workspace credentials as Integrations. Map
+`prlane.org` and `prlane.workspace`, and set `businessId` to enable links from a specific Startup
+Factory business or external workspace. Set `prlane.credential` on each mapping that uses a separate
+workspace token. The token needs Fleet read access for that workspace.
+
+The Engineering page reads `get_fleet_dashboard` for cached open PRs and their CI evidence and
+`get_fleet_metrics` for seven-day throughput. It shows the 10 highest-risk open PRs per workspace and
+links to the workspace's full Fleet in PRLane. CI estimates come from the observed GitHub Actions job
+ledger when available. GitHub repository summaries are shown when the matching PRLane queue is
+unavailable. Default-branch checks are labeled separately from PR-level CI. An unavailable source
+stays unknown. Updates, approvals and merges are handled in PRLane.
+
 ## Tests
 
 `npm test` runs the adapter tests with mocked transports (no network). PRLane and MentionMoth are
