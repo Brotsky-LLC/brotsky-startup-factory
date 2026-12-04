@@ -54,6 +54,8 @@ export interface Business {
   autonomy: Autonomy
   health: Health
   reviewClass: ReviewClass
+  /** Explicit review schedule. Missing or null means this business inherits the portfolio schedule. */
+  reviewMilestoneDays?: number[] | null
   /** Null = no budget set. */
   budget: number | null
   /** Null = costs not known yet. */
@@ -229,6 +231,17 @@ export const REVIEW_MILESTONES = [
   { day: 90, label: 'Path to profitability', detail: 'Contribution margin trend is positive' },
   { day: 180, label: 'Scale, maintain, pivot or sunset', detail: 'Portfolio decision' },
 ]
+
+export const REVIEW_DAY_MAX = 2_147_483_647
+
+export function validReviewMilestoneDays(days: unknown): days is number[] {
+  return Array.isArray(days) && days.length === REVIEW_MILESTONES.length &&
+    REVIEW_MILESTONES.every((_, i) => typeof days[i] === 'number' && Number.isInteger(days[i]) && days[i] >= 1 && days[i] <= REVIEW_DAY_MAX)
+}
+
+export function reviewMilestoneDays(defaults?: number[] | null, override?: number[] | null): number[] {
+  return override ?? defaults ?? REVIEW_MILESTONES.map((milestone) => milestone.day)
+}
 
 export const STAGE_CONFIG: Record<Stage, { entry: string[]; exit: string[]; approvals: string[]; playbooks: string[] }> = {
   Discovered: { entry: ['Opportunity scored with the weighted model'], exit: ['Founder saves it or asks for research'], approvals: [], playbooks: ['pb-discover'] },

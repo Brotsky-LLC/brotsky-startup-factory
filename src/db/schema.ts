@@ -63,6 +63,7 @@ export const settings = pgTable('settings', {
   /** Portfolio-wide monthly budget the founder set during onboarding (null = not set). */
   portfolioBudget: doublePrecision(),
   defaultAutonomy: integer().$type<Autonomy>().notNull().default(2),
+  reviewMilestoneDays: integer().array(),
   updatedAt: created(),
 })
 
@@ -85,6 +86,7 @@ export const businesses = pgTable('businesses', {
   autonomy: integer().$type<Autonomy>().notNull(),
   health: text().$type<Health>().notNull(),
   reviewClass: text().$type<ReviewClass>().notNull(),
+  reviewMilestoneDays: integer().array(),
   /** Monthly budget. Null = not set. */
   budget: doublePrecision(),
   /** Monthly cost breakdown. Null = not known yet. */

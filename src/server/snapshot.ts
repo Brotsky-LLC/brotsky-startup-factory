@@ -106,6 +106,7 @@ export async function loadSnapshot() {
       emergencyStop: st?.emergencyStop ?? false, simStep: st?.simStep ?? 0, validationReviewed: st?.validationReviewed ?? false, version: st?.version ?? 0, timeZone: st?.timeZone ?? 'UTC',
       mode, companyName: st?.companyName ?? null, founderName: st?.founderName ?? null, brief: st?.brief ?? null, onboardingStep: st?.onboardingStep ?? 0,
       onboardedAt: st?.onboardedAt?.toISOString() ?? null, portfolioBudget: st?.portfolioBudget ?? null, defaultAutonomy: st?.defaultAutonomy ?? 2,
+      reviewMilestoneDays: st?.reviewMilestoneDays ?? null,
     },
     businesses: accepted(businesses).map(toBusiness),
     entities: accepted(entities).map((e) => clean<EntityRow>(e)),

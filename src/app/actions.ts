@@ -26,6 +26,7 @@ export async function decideApprovalAction(id: string, status: Approval['status'
 export async function launchBusinessAction(bizId: string) { return run((t) => E.launchBusinessAction(t, bizId)) }
 export async function createBusinessAction(name: string, description: string, budget: number) { return run((t) => E.createBusiness(t, name, description, budget)) }
 export async function updateBizAction(id: string, p: E.BizPatch) { return run((t) => E.updateBiz(t, id, p)) }
+export async function saveReviewMilestoneDaysAction(businessId: string | null, days: number[] | null) { return run((t) => E.saveReviewMilestoneDays(t, businessId, days)) }
 export async function addExperimentAction(e: Omit<Experiment, 'id'>) { return run((t) => E.addExperiment(t, e)) }
 export async function updateExperimentAction(id: string, p: E.ExpPatch) { return run((t) => E.updateExperiment(t, id, p)) }
 export async function updateAgentAction(id: string, p: E.AgentPatch) { return run((t) => E.updateAgent(t, id, p)) }
