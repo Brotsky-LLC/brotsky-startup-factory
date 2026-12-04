@@ -24,7 +24,7 @@ import { bizCost, isCommercial, knownSum, simCustomers, simMrr } from '@/lib/met
 import { cn, usd } from '@/lib/utils'
 import { useStore } from '@/store'
 import { ActivityFeed, BusinessTable, RevenueCell, SourceBadge, useDemo } from './command'
-import { EngineeringPanel, FinancePanel, GrowthPanel, MarketingPanel } from './operate'
+import { EngineeringPanel, EngineeringWorkspaceLink, FinancePanel, GrowthPanel, MarketingPanel } from './operate'
 
 const CLASS_INFO: Record<ReviewClass, { desc: string; variant: 'success' | 'info' | 'dashed' | 'danger' }> = {
   Growth: { desc: 'Demonstrated demand and potential for additional investment.', variant: 'success' },
@@ -318,7 +318,7 @@ function ExternalWorkspace({ entity }: { entity: EntityRow }) {
   const { knowledge } = useStore()
   const reviews = knowledge.filter((doc) => doc.biz === entity.name && doc.type === 'Business review')
   return <>
-    <PageHeader title={entity.name} desc={entity.description}><KindBadge kind={entity.kind} /></PageHeader>
+    <PageHeader title={entity.name} desc={entity.description}><KindBadge kind={entity.kind} /><EngineeringWorkspaceLink businessId={entity.id} /></PageHeader>
     <div className="space-y-4">
       <RecordTags kind="external" id={entity.id} name={entity.name} />
       <ProjectsPanel subject={{ id: entity.id, kind: 'external' }} />

@@ -11,6 +11,7 @@ import { z } from 'zod'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js'
 import { readConfig, type BusinessConfig } from './config'
+import { buildEngineeringOverview } from './engineering'
 import type { Ctx, FetchLike } from './http'
 import { buildOverview } from './overview'
 import { blabadoo } from './providers/blabadoo'
@@ -339,6 +340,95 @@ test('prlane: a malformed payload is not shown as data', async () => {
   const r = await prlane(biz({ prlane: { org: 'brotsky', workspace: 'main' } }), ctx(mcpFetch((s) => { s.registerTool('get_fleet_metrics', { inputSchema: z.object({ timeframeDays: z.number() }).passthrough() }, async () => text({ ...fleet, source: 'somewhere-else' })) }).f))
   assert.equal(r.status, 'offline')
   assert.match(r.headline, /Unexpected/)
+})
+
+/* ---------------------------------- Engineering ---------------------------------- */
+const engineeringPull = {
+  id: 'open-pr-1', number: 22, title: 'Fix flaky check', repoFullName: 'o/r', repositoryId: 'repo-1', workspaceSlug: 'main',
+  readiness: 'blocked', checkStatus: 'failure', checkStatusUpdatedAt: fleet.asOf,
+  triage: { facts: { checks: { freshness: 'fresh', headBinding: 'unbound' } } },
+  cost: { kind: 'estimated', currency: 'USD', coverage: 'observed', estimatedCents: 58.05, actualCents: 100 },
+  url: 'https://untrusted.example/misleading',
+}
+const engineeringQueue = {
+  source: fleet.source, asOf: fleet.asOf, totalCount: 15,
+  metrics: { open: 15, ready: 3, waitingReview: 4, conflicts: 1, failedCI: 4, queued: 3 },
+  rows: [engineeringPull],
+}
+const engineeringBusiness = biz({ businessId: 'studio', prlane: { org: 'acme', workspace: 'main', repositoryIds: ['repo-1'], timeZone: 'America/Los_Angeles' } })
+const engineeringEnv = (businesses: BusinessConfig[], tokens: Record<string, string> = TOKENS) => ({
+  ...tokens, SF_PORTFOLIO_INTEGRATIONS: JSON.stringify({ businesses }),
+})
+
+test('engineering: reads one business scope and keeps Fleet counts, CI evidence and estimates separate', async () => {
+  const observed: Record<string, unknown> = {}
+  const { f, calls } = mcpFetch((s) => {
+    s.registerTool('get_fleet_dashboard', { inputSchema: z.object({}).passthrough() }, async (args) => {
+      observed.queue = args
+      return text(engineeringQueue)
+    })
+    s.registerTool('get_fleet_metrics', { inputSchema: z.object({}).passthrough() }, async (args) => {
+      observed.metrics = args
+      return text({ ...fleet, aggregates: { ...fleet.aggregates, mergeAverageSample: { truncated: true } } })
+    })
+  })
+  const other = { key: 'other', name: 'Other', prlane: { org: 'acme', workspace: 'other' } }
+  const view = await buildEngineeringOverview(ctx(f, engineeringEnv([engineeringBusiness, other])), 'studio')
+  assert.deepEqual(observed.queue, { repositoryIds: ['repo-1'], lifecycle: 'open', limit: 10, sort: 'risk', direction: 'desc' })
+  assert.deepEqual(observed.metrics, { repositoryIds: ['repo-1'], timeframeDays: 7, timeZone: 'America/Los_Angeles' })
+  assert.ok(calls.every(({ url, init }) => url === 'https://www.taskvoice.com/api/orgs/acme/workspaces/main/mcp' && init.redirect === 'manual'))
+  assert.equal(view.businesses.length, 1)
+  const prlane = view.businesses[0].prlane!
+  assert.equal(prlane.fleetUrl, 'https://www.prlane.com/orgs/acme/workspaces/main/fleet?view=kanban')
+  assert.equal(prlane.fleet?.metrics.open, 15)
+  assert.equal(prlane.fleet?.pulls[0].url, 'https://github.com/o/r/pull/22')
+  assert.equal(prlane.fleet?.pulls[0].checksCurrent, false)
+  assert.equal(prlane.fleet?.pulls[0].estimateCents, 58.05)
+  assert.deepEqual(prlane.throughput, { asOf: fleet.asOf, merged: 12, averageHours: 5, sampled: true })
+  assert.doesNotMatch(JSON.stringify(view), /untrusted\.example|actualCents/)
+  noLeak(view)
+})
+
+test('engineering: wrong workspace or repository is unavailable even when throughput returns', async () => {
+  for (const row of [{ ...engineeringPull, workspaceSlug: 'other' }, { ...engineeringPull, repositoryId: 'repo-2' }]) {
+    const { f } = mcpFetch((s) => {
+      s.registerTool('get_fleet_dashboard', { inputSchema: z.object({}).passthrough() }, async () => text({ ...engineeringQueue, rows: [row] }))
+      s.registerTool('get_fleet_metrics', { inputSchema: z.object({}).passthrough() }, async () => text(fleet))
+    })
+    const view = await buildEngineeringOverview(ctx(f, engineeringEnv([engineeringBusiness])))
+    assert.equal(view.businesses[0].prlane?.fleet, null)
+    assert.equal(view.businesses[0].prlane?.throughput?.merged, 12)
+  }
+})
+
+test('engineering: an empty Fleet is distinct from refused metrics and requires no GitHub fallback', async () => {
+  const zeroQueue = { ...engineeringQueue, totalCount: 0, rows: [], metrics: { open: 0, ready: 0, waitingReview: 0, conflicts: 0, failedCI: 0, queued: 0 } }
+  const { f } = mcpFetch((s) => {
+    s.registerTool('get_fleet_dashboard', { inputSchema: z.object({}).passthrough() }, async () => text(zeroQueue))
+    s.registerTool('get_fleet_metrics', { inputSchema: z.object({}).passthrough() }, async () => text(TOKENS.SF_PRLANE_TOKEN, true))
+  })
+  const view = await buildEngineeringOverview(ctx(f, engineeringEnv([{ ...engineeringBusiness, github: { repos: ['o/r'] } }])))
+  const { prlane, github } = view.businesses[0]
+  assert.equal(prlane?.fleet?.metrics.open, 0)
+  assert.deepEqual(prlane?.fleet?.pulls, [])
+  assert.equal(prlane?.throughput, null)
+  assert.equal(github, null)
+  noLeak(view)
+})
+
+test('engineering: missing PRLane credential shows the GitHub repository summary without inventing Fleet counts', async () => {
+  const { f, calls } = fakeFetch((url) => {
+    if (url.pathname.endsWith('/pulls')) return json([])
+    if (url.pathname.endsWith('/check-runs')) return json({ total_count: 0, check_runs: [] })
+    return json({ html_url: 'https://github.com/o/r', default_branch: 'main', archived: false })
+  })
+  const view = await buildEngineeringOverview(ctx(f, engineeringEnv([{ ...engineeringBusiness, github: { repos: ['o/r'] } }], { SF_GITHUB_TOKEN: TOKENS.SF_GITHUB_TOKEN })))
+  const { prlane, github } = view.businesses[0]
+  assert.match(prlane?.problem ?? '', /Awaiting a Fleet read token/)
+  assert.equal(prlane?.fleet, null)
+  assert.equal(github?.headline, '0 open PRs · no checks reported')
+  assert.ok(calls.every(({ url }) => url.startsWith('https://api.github.com/')))
+  noLeak(view)
 })
 
 /* ----------------------------------- Overview ----------------------------------- */

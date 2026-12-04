@@ -18,8 +18,12 @@ import type { IntegrationResult } from '../types'
  * The machine route is always on www.taskvoice.com; www.prlane.com is only the human-facing link.
  */
 const MCP_HOST = 'https://www.taskvoice.com'
-const SITE = 'https://www.prlane.com'
-const TIMEFRAME_DAYS = 7
+export const PRLANE_TIMEFRAME_DAYS = 7
+export const isPrlaneWorkspaceToken = (value: string) => /^tvmcp_[A-Za-z0-9_-]{16,200}$/.test(value)
+
+export function prlaneFleetUrl(org: string, workspace: string) {
+  return `https://www.prlane.com/orgs/${encodeURIComponent(org)}/workspaces/${encodeURIComponent(workspace)}/fleet?view=kanban`
+}
 
 interface FleetMetrics {
   source?: string
@@ -40,13 +44,14 @@ export async function prlane(biz: BusinessConfig, ctx: Ctx): Promise<Integration
   const cfg = biz.prlane!
   const cred = credential('prlane', cfg.credential, ctx.env)
   const where = `${cfg.org}/${cfg.workspace}`
-  const base = { sourceAt: null, link: SITE }
+  const link = prlaneFleetUrl(cfg.org, cfg.workspace)
+  const base = { sourceAt: null, link }
   if (!cred.value) return result('prlane', biz.key, ctx, {
     status: 'credential', headline: 'Awaiting credential', ...base,
     details: [`Workspace ${where} is mapped. The production connection is pending the founder's approval.`, 'Until then, GitHub shows pull request and CI health for mapped repositories.'],
     nextStep: `Once approved, set ${cred.name} on the Startup Factory server to a TaskVoice workspace MCP token (tvmcp_…) for ${where} only. It is read on the server only.`,
   })
-  if (!/^tvmcp_[A-Za-z0-9_-]{16,200}$/.test(cred.value)) return result('prlane', biz.key, ctx, {
+  if (!isPrlaneWorkspaceToken(cred.value)) return result('prlane', biz.key, ctx, {
     status: 'credential', headline: 'Credential is not a TaskVoice workspace token', details: ['The configured value was not sent.'], ...base,
     nextStep: `Set ${cred.name} to a workspace MCP token that starts with tvmcp_.`,
   })
@@ -56,7 +61,7 @@ export async function prlane(biz: BusinessConfig, ctx: Ctx): Promise<Integration
   })
   try {
     return await withMcp(ctx, prlaneEndpoint(cfg.org, cfg.workspace), cred.value, async (call) => {
-      const args: Record<string, unknown> = { timeframeDays: TIMEFRAME_DAYS }
+      const args: Record<string, unknown> = { timeframeDays: PRLANE_TIMEFRAME_DAYS }
       if (cfg.timeZone) args.timeZone = cfg.timeZone
       if (cfg.repositoryIds?.length) args.repositoryIds = cfg.repositoryIds
       const r = await call('get_fleet_metrics', args)
@@ -70,7 +75,7 @@ export async function prlane(biz: BusinessConfig, ctx: Ctx): Promise<Integration
       }
       return result('prlane', biz.key, ctx, {
         status: 'ok',
-        headline: `${TIMEFRAME_DAYS}d: ${a.mergedCount} merged · ${a.closedWithoutMerge} closed unmerged · ${a.prsCreatedLast24Hours} new in 24h`,
+        headline: `${PRLANE_TIMEFRAME_DAYS}d: ${a.mergedCount} merged · ${a.closedWithoutMerge} closed unmerged · ${a.prsCreatedLast24Hours} new in 24h`,
         details: [
           `Workspace ${where}, from TaskVoice's cache as of ${body.asOf}.`,
           ...(typeof a.avgHoursToMerge === 'number' ? [`Average time to merge: ${a.avgHoursToMerge} h`] : []),
@@ -78,7 +83,7 @@ export async function prlane(biz: BusinessConfig, ctx: Ctx): Promise<Integration
           ...(body.agentAttribution ? [`Agent attribution: ${body.agentAttribution}`] : []),
           'CI status per pull request is not part of get_fleet_metrics; GitHub shows default-branch checks.',
         ],
-        sourceAt: body.asOf, link: SITE,
+        sourceAt: body.asOf, link,
         nextStep: null,
       })
     })
