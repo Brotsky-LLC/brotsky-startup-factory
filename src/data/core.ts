@@ -41,6 +41,8 @@ export interface Business {
   name: string
   kind: EntityKind
   url?: string
+  /** Uploaded icon that overrides the app icon found at url. */
+  iconUrl?: string
   mark: string
   hue: number
   tagline: string

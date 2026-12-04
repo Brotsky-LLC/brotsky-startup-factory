@@ -391,6 +391,16 @@ export async function updateBiz(t: Tx, id: string, p: BizPatch): Promise<Result>
   return ok()
 }
 
+/** Sets or clears (null) a business's uploaded icon. Returns the icon it replaced, so the caller can delete that blob. */
+export async function setBizIcon(t: Tx, id: string, iconUrl: string | null): Promise<Result<{ previous: string | null }>> {
+  const b = await getBiz(t, id)
+  if (!b) return fail('Business not found.')
+  await updateBizRow(t, id, { iconUrl })
+  await audit(t, { actor: 'founder', kind: 'decision', text: iconUrl ? `Founder uploaded a new icon for ${b.name}` : `Founder reset ${b.name} to its app icon` })
+  await bump(t)
+  return ok([], { previous: b.iconUrl })
+}
+
 async function fileExperimentApproval(t: Tx, e: Pick<Experiment, 'id' | 'biz' | 'name' | 'hypothesis' | 'success' | 'budget' | 'agentId'>, source: string) {
   const business = await getBiz(t, e.biz)
   const result = await t.insert(s.approvals).values({

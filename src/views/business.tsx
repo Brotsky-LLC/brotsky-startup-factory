@@ -2,7 +2,7 @@
 import { OTHER_ENTITIES, REVIEW_MILESTONES } from '@/lib/live'
 import * as React from 'react'
 import { Background, Controls, Handle, Position, ReactFlow, type Edge, type Node, type NodeProps } from '@xyflow/react'
-import { ArrowRight, Check, CircleDashed, ExternalLink, Pause, Pencil, Play, Plus, Search, Target, X } from 'lucide-react'
+import { ArrowRight, Check, CircleDashed, ExternalLink, ImageUp, Pause, Pencil, Play, Plus, RotateCcw, Search, Target, X } from 'lucide-react'
 import { AgentChip, ClientBadge, AIBrief, AutonomyBadge, AutonomyPicker, BasisBadge, BizMark, BizName, DL, Empty, HealthDot, KindBadge, PageHeader, StageBadge, Stat, StatGrid, StatusDot } from '@/components/common'
 import { runProgress } from '@/components/Workflow'
 import { RecordTags, TagFilter } from '@/components/record-tags'
@@ -331,6 +331,58 @@ function ExternalWorkspace({ entity }: { entity: EntityRow }) {
 
 const WS_TABS = ['Overview', 'Projects', 'Strategy', 'Product', 'Engineering', 'Marketing', 'Sales', 'Customers', 'Growth', 'Finances', 'AI Agents', 'Playbooks', 'Integrations', 'Knowledge', 'Activity', 'Settings']
 
+/** The business's icon, with a dialog to upload an override or go back to the app icon. */
+function BizIconEditor({ biz }: { biz: Business }) {
+  const toast = useStore((st) => st.toast)
+  const refresh = useStore((st) => st.refresh)
+  const [open, setOpen] = React.useState(false)
+  const [busy, setBusy] = React.useState(false)
+  const input = React.useRef<HTMLInputElement>(null)
+  const send = async (init: RequestInit, done: string) => {
+    setBusy(true)
+    try {
+      const res = await fetch(`/api/business-icon/${encodeURIComponent(biz.id)}`, init)
+      const body = await res.json().catch(() => ({})) as { error?: string }
+      if (!res.ok) { toast(body.error ?? 'That icon could not be saved.', 'danger'); return }
+      toast(done); refresh(); setOpen(false)
+    } catch { toast('That icon could not be saved.', 'danger') } finally { setBusy(false) }
+  }
+  const upload = (file: File | undefined) => {
+    if (!file) return
+    if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type)) { toast('Use a PNG, JPEG, WebP or GIF image.', 'warning'); return }
+    if (file.size > 2 * 1024 * 1024) { toast('That image is over 2 MB.', 'warning'); return }
+    const form = new FormData(); form.append('file', file)
+    void send({ method: 'POST', body: form }, `${biz.name} icon updated`)
+  }
+  return <Dialog open={open} onOpenChange={(next) => { if (!busy) setOpen(next) }}>
+    <DialogTrigger asChild>
+      <button type="button" aria-label={`Change ${biz.name} icon`} className="group relative shrink-0 rounded-[6px] focus-visible:outline-2 focus-visible:outline-ring">
+        <BizMark biz={biz} size={44} />
+        <span className="absolute inset-0 flex items-center justify-center rounded-[5px] bg-black/55 text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"><Pencil className="size-4" /></span>
+      </button>
+    </DialogTrigger>
+    <DialogContent hideClose={busy}>
+      <DialogHeader><DialogTitle>{biz.name} icon</DialogTitle><DialogDescription>{biz.iconUrl ? 'Showing an uploaded image.' : biz.url ? `Showing the app icon from ${biz.url.replace(/^https?:\/\//, '')}. Upload an image to override it.` : 'This business has no website, so it shows its letter mark. Upload an image to use instead.'}</DialogDescription></DialogHeader>
+      <DialogBody>
+        <div
+          className="flex items-center gap-4 rounded-md border border-dashed border-border-strong p-4"
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => { e.preventDefault(); if (!busy) upload(e.dataTransfer.files[0]) }}
+        >
+          <BizMark biz={biz} size={64} />
+          <div className="text-xs text-muted-foreground">Drop an image here or choose one. Square works best, at least 180×180. PNG, JPEG, WebP or GIF, up to 2 MB.</div>
+        </div>
+        <input ref={input} type="file" accept="image/png,image/jpeg,image/webp,image/gif" className="hidden" onChange={(e) => { upload(e.target.files?.[0]); e.target.value = '' }} />
+      </DialogBody>
+      <DialogFooter>
+        {biz.iconUrl && <Button type="button" variant="ghost" disabled={busy} onClick={() => void send({ method: 'DELETE' }, `${biz.name} is back to its app icon`)}><RotateCcw />{biz.url ? 'Use app icon' : 'Remove image'}</Button>}
+        <Button type="button" variant="outline" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button>
+        <Button type="button" disabled={busy} onClick={() => input.current?.click()}><ImageUp />{busy ? 'Saving…' : 'Upload image'}</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
+}
+
 export function BusinessWorkspace() {
   const { route, businesses, entities, nav, moveStage, updateBiz, experiments, agents, updateAgent, playbooks, executePlaybook, runs, knowledge, scenario, toast, set, requestSunset, settings } = useStore()
   const demo = useDemo()
@@ -359,7 +411,7 @@ export function BusinessWorkspace() {
     <>
       <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
         <div className="flex min-w-0 items-start gap-3">
-          <BizMark biz={b} size={44} />
+          <BizIconEditor biz={b} />
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2"><h1 className="text-[26px] leading-none">{b.name}</h1><KindBadge kind={b.kind} simulated={b.simulated} /><StageBadge stage={b.stage} /></div>
             <Markdown className="mt-1.5 max-w-[80ch] text-[12.5px] text-muted-foreground">{b.description}</Markdown>
