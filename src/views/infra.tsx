@@ -3,7 +3,7 @@ import { AGENTS, HISTORY, INTEGRATIONS, KNOWLEDGE_TYPES, MCP_SERVERS, MONTHS_PAS
 import * as React from 'react'
 import { addEdge, Background, Controls, Handle, MarkerType, MiniMap, Position, ReactFlow, useEdgesState, useNodesState, type Connection, type Edge, type Node, type NodeProps } from '@xyflow/react'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip as RTooltip, XAxis, YAxis } from 'recharts'
-import { ArrowRight, Check, Copy, ExternalLink, GitBranch, Hand, Loader2, OctagonX, Play, Plus, RotateCcw, Search, Sparkles, Trash2, Wand2 } from 'lucide-react'
+import { ArrowRight, Check, Copy, GitBranch, Hand, OctagonX, Play, Plus, RotateCcw, Search, Sparkles, Trash2, Wand2 } from 'lucide-react'
 import { AgentChip, AIBrief, AutonomyBadge, AutonomyPicker, AXIS, BasisBadge, BizMark, BizName, ChartTip, DL, Empty, GRID, KindBadge, Legend, PageHeader, Segmented, Stat, StatusDot } from '@/components/common'
 import { Tooltip } from '@/components/kit/tooltip'
 import { RecordTags, TagFilter } from '@/components/record-tags'
@@ -18,7 +18,8 @@ import { Switch } from '@/components/kit/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/kit/tabs'
 import { Table, TBody, TD, TH, THead, TR } from '@/components/kit/table'
 import { AUTONOMY, KIND_LABEL, type Autonomy, type EntityKind } from '@/data/core'
-import { type Integration } from '@/data/misc'
+import { PortfolioOverview } from '@/components/integrations/PortfolioOverview'
+import type { IntegrationsOverview } from '@/server/integrations/types'
 import type { Playbook, TaskDef } from '@/data/workflows'
 import { autonomyScore, hasHistory } from '@/lib/metrics'
 import { cn, uid, usd } from '@/lib/utils'
@@ -338,38 +339,39 @@ export function KnowledgeBase() {
 }
 
 /* --------------------------------- Integrations -------------------------------- */
-export function Integrations() {
-  const { agents, updateAgent, toast, businesses, settings } = useStore()
+/** Catalogue rows covered by the live portfolio overview instead. */
+const PRIORITY_IDS = new Set(['github', 'vercel', 'neon', 'stripe', 'prlane', 'mentionmoth', 'blabadoo'])
+export function Integrations({ overview }: { overview: Promise<IntegrationsOverview> }) {
+  const { agents, updateAgent, settings } = useStore()
   const demo = settings.mode === 'demo'
-  const [sel, setSel] = React.useState<Integration | null>(null)
-  const [testing, setTesting] = React.useState<Record<string, 'run' | 'ok' | 'fail'>>({})
   const [open, setOpen] = React.useState<string | null>('factory-core')
   const [schema, setSchema] = React.useState<string | null>(null)
-  const test = (id: string, ok = true) => { setTesting((t) => ({ ...t, [id]: 'run' })); setTimeout(() => setTesting((t) => ({ ...t, [id]: ok ? 'ok' : 'fail' })), 1300) }
-  const cats = [...new Set(INTEGRATIONS.map((i) => i.category))]
-  const sv = (s: Integration['status']) => (s === 'Not connected' ? 'warning' : s === 'Limited' ? 'info' : 'success') as 'warning' | 'info' | 'success'
+  const others = INTEGRATIONS.filter((i) => !PRIORITY_IDS.has(i.id))
   return (
     <>
-      <PageHeader title="Integrations" desc="Startup Factory orchestrates the tools the company already uses. It does not replace them. No live connection exists yet and no credentials are stored." />
-      <div className="mb-4 grid gap-px overflow-hidden rounded-lg border border-border bg-border sm:grid-cols-2 xl:grid-cols-4">
-        <Stat label="Integrations" value={INTEGRATIONS.length} sub={demo ? 'Including four portfolio products' : 'Available to connect'} /><Stat label="Connected" value={INTEGRATIONS.filter((i) => i.status !== 'Not connected').length} basis={demo ? 'sim' : undefined} sub={demo ? 'Simulated connections' : 'Live connections are not built yet'} /><Stat label="Not connected" value={INTEGRATIONS.filter((i) => i.status === 'Not connected').length} tone="warning" sub="Billing and accounting: revenue unverified" /><Stat label="MCP servers" value={MCP_SERVERS.length} sub={`${MCP_SERVERS.reduce((s, m) => s + m.tools.length, 0)} tools discovered`} />
-      </div>
-      <Tabs defaultValue="apps">
-        <TabsList><TabsTrigger value="apps">Connected tools</TabsTrigger><TabsTrigger value="mcp">MCP servers</TabsTrigger></TabsList>
-        <TabsContent value="apps" className="space-y-4">
-          {cats.map((c) => <Card key={c}><CardHeader><CardTitle>{c}</CardTitle></CardHeader>
-            <Table><THead><TR><TH>Integration</TH><TH>Status</TH><TH>Capabilities</TH><TH>Businesses</TH><TH>Last sync</TH><TH>Recent activity</TH><TH><span className="sr-only">Open</span></TH></TR></THead>
-              <TBody>{INTEGRATIONS.filter((i) => i.category === c).map((i) => { const b = businesses.find((x) => x.id === i.id); return <TR key={i.id} className="cursor-pointer" onClick={() => setSel(i)}><TD><span className="flex items-center gap-2 font-medium">{b ? <BizMark biz={b} size={18} /> : <span className="inline-flex size-[18px] items-center justify-center rounded-[5px] bg-muted font-mono text-[8px]">{i.name.slice(0, 2)}</span>}{i.name}</span></TD><TD><Badge variant={sv(i.status)}>{i.status}</Badge></TD><TD className="max-w-56"><span className="line-clamp-1 text-xs text-muted-foreground">{i.capabilities.join(', ')}</span></TD><TD className="text-xs">{i.businesses}</TD><TD className="text-xs text-muted-foreground">{i.lastSync}</TD><TD className="max-w-64"><span className="line-clamp-1 text-xs text-muted-foreground">{i.recent}</span></TD><TD><ArrowRight className="size-3.5 text-muted-foreground" /></TD></TR> })}</TBody></Table></Card>)}
+      <PageHeader title="Integrations" desc="Live, read-only status from PRLane, MentionMoth, Blabadoo, Stripe, Neon, Vercel and GitHub across the portfolio. Providers are read on the server with credentials kept there; nothing here changes a provider." />
+      <Tabs defaultValue="portfolio">
+        <TabsList><TabsTrigger value="portfolio">Portfolio overview</TabsTrigger><TabsTrigger value="other">Other tools</TabsTrigger><TabsTrigger value="mcp">MCP servers</TabsTrigger></TabsList>
+        <TabsContent value="portfolio"><PortfolioOverview overview={overview} /></TabsContent>
+        <TabsContent value="other">
+          <Card><CardHeader><CardTitle>Other tools</CardTitle><span className="text-[11px] text-muted-foreground">No live adapter yet. Nothing is read from these.</span></CardHeader>
+            {others.length === 0 ? <div className="p-3.5"><Empty title="No other tools in the catalogue" /></div> : others.map((i) => (
+              <div key={i.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-3.5 py-2.5 last:border-0">
+                <span className="min-w-40 flex-1 text-[12.5px] font-medium">{i.name}<span className="ml-2 text-[11px] font-normal text-muted-foreground">{i.category}</span></span>
+                <span className="line-clamp-1 max-w-80 text-xs text-muted-foreground">{i.capabilities.join(', ')}</span>
+                {demo ? <Badge variant="sim">{i.status}</Badge> : <Badge variant="dashed">No live adapter</Badge>}
+              </div>
+            ))}
+          </Card>
         </TabsContent>
         <TabsContent value="mcp">
-          <Card><CardHeader><CardTitle>MCP server management</CardTitle><Button variant="outline" size="xs" onClick={() => toast(`Scanned ${MCP_SERVERS.length} servers. No new tools found (simulated).`, 'info')}><Search />Discover tools</Button></CardHeader>
-            {MCP_SERVERS.map((m) => { const st = testing[m.id]; const users = agents.filter((a) => a.mcp.includes(m.id)); return (
+          <Card><CardHeader><CardTitle>MCP server management</CardTitle></CardHeader>
+            {MCP_SERVERS.map((m) => { const users = agents.filter((a) => a.mcp.includes(m.id)); return (
               <div key={m.id} className="border-b border-border last:border-0">
                 <div className="flex flex-wrap items-center gap-3 px-3.5 py-2.5">
                   <button className="flex min-w-0 flex-1 basis-48 items-center gap-2 text-left" onClick={() => setOpen(open === m.id ? null : m.id)} aria-expanded={open === m.id}><StatusDot kind={m.status === 'Healthy' ? 'done' : m.status === 'Degraded' ? 'blocked' : 'proposed'} /><span className="font-mono text-[12.5px] font-medium">{m.name}</span><Badge variant="outline">{m.transport}</Badge><Badge variant={m.status === 'Healthy' ? 'success' : m.status === 'Degraded' ? 'warning' : 'dashed'}>{m.status}</Badge></button>
                   <span className="font-mono text-[11px] text-muted-foreground">{m.credential}</span>
                   <span className="text-xs text-muted-foreground">{m.tools.length} tools · {users.length} agents</span>
-                  <Button variant="outline" size="xs" disabled={st === 'run'} onClick={() => test(m.id, m.status !== 'Not configured')}>{st === 'run' ? <><Loader2 className="animate-spin" />Testing</> : st === 'ok' ? <><Check />Passed</> : st === 'fail' ? 'No credential' : 'Test connection'}</Button>
                 </div>
                 {open === m.id && <div className="grid gap-3 border-t border-border bg-subtle px-3.5 py-3 lg:grid-cols-[1.4fr_1fr]">
                   <div><div className="label-caps mb-1.5">Tools</div>{m.tools.map((t) => <div key={t.name} className="mb-1.5 rounded-md border border-border bg-card p-2 last:mb-0"><div className="flex items-center justify-between gap-2"><span className="font-mono text-xs font-medium">{t.name}</span><Button variant="ghost" size="xs" onClick={() => setSchema(schema === m.id + t.name ? null : m.id + t.name)}>{schema === m.id + t.name ? 'Hide schema' : 'Inspect schema'}</Button></div><p className="text-xs text-muted-foreground">{t.desc}</p>{schema === m.id + t.name && <pre className="scroll-thin mt-1.5 overflow-x-auto rounded bg-muted p-2 font-mono text-[11px] leading-relaxed">{t.schema.replace(/, /g, ',\n  ').replace('{ ', '{\n  ').replace(' }', '\n}')}</pre>}</div>)}</div>
@@ -379,17 +381,6 @@ export function Integrations() {
           </Card>
         </TabsContent>
       </Tabs>
-      <Dialog open={!!sel} onOpenChange={(o) => !o && setSel(null)}>{sel && <SheetContent className="max-w-md">
-        <DialogHeader><DialogTitle className="text-base">{sel.name}</DialogTitle><DialogDescription>{sel.category}</DialogDescription></DialogHeader>
-        <DialogBody className="space-y-4">
-          <DL rows={[['Connection status', <Badge variant={sv(sel.status)}>{sel.status}</Badge>], ['Associated businesses', sel.businesses], ['Last synchronization', sel.lastSync], ['Permissions', sel.permissions], ['Recent activity', sel.recent], ['Credentials', <span className="font-mono text-xs text-muted-foreground">{sel.status === 'Not connected' ? 'None stored' : '•••••••• (masked)'}</span>]]} />
-          <section><h3 className="label-caps mb-1.5">Supported capabilities</h3><div className="flex flex-wrap gap-1.5">{sel.capabilities.map((c) => <Badge key={c} variant="outline">{c}</Badge>)}</div></section>
-          {sel.status === 'Not connected' && <div className="rounded-md border border-warning/50 bg-warning-soft p-3 text-xs leading-relaxed">Until {sel.name} is connected, {sel.id === 'stripe' ? 'revenue and paying customers for every product' : 'consulting revenue and booked expenses'} are shown as unverified across Startup Factory. Nothing is estimated in their place.</div>}
-        </DialogBody>
-        <DialogFooter className="justify-start">
-          {sel.status === 'Not connected' ? <Button onClick={() => toast('Connecting is disabled in the prototype. No credentials are collected.', 'info')}>Connect {sel.name}</Button> : <Button variant="outline" disabled={testing[sel.id] === 'run'} onClick={() => test(sel.id)}>{testing[sel.id] === 'run' ? <><Loader2 className="animate-spin" />Testing</> : testing[sel.id] === 'ok' ? <><Check />Connection passed (simulated)</> : 'Test connection'}</Button>}
-          {sel.url && <Button asChild variant="ghost"><a href={sel.url} target="_blank" rel="noreferrer">Open {sel.name}<ExternalLink /></a></Button>}
-        </DialogFooter></SheetContent>}</Dialog>
     </>
   )
 }

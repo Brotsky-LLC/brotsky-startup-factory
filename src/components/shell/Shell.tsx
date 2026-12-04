@@ -127,7 +127,7 @@ export function Topbar() {
               <li><b className="text-foreground">Everything here was entered by you or created by your AI clients</b> and accepted by you. Each record shows where it came from.</li>
               <li><b className="text-foreground">Revenue and paying customers</b> show as Unverified until a billing source is connected. No AI client can write them.</li>
               <li><b className="text-foreground">Missing values</b> show as “—” or “Not recorded”, never as zero.</li>
-              <li><b className="text-foreground">Integrations are simulated.</b> No live research, purchases, posts, emails or external actions happen here.</li>
+              <li><b className="text-foreground">Integrations are read-only.</b> The Integrations page reads provider status on the server; nothing here buys, posts, emails or changes a provider.</li>
             </ul> : <ul className="space-y-1.5 text-muted-foreground">
               <li><b className="text-foreground">Revenue and paying customers</b> for existing businesses show as unverified. No billing source is connected and none are invented.</li>
               <li><b className="text-foreground">Costs, traffic, engineering figures, stage placements and agent stats</b> are demo data loaded by <code>npm run db:seed:demo</code>. Run <code>npm run db:reset</code> to start empty.</li>
