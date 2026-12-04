@@ -198,7 +198,8 @@ const TOOLS: Record<string, Def> = {
         t.select().from(s.settings).where(eq(s.settings.id, 1)),
       ])
       const owned = biz.filter((b) => b.kind === 'owned')
-      const known = biz.map(costTotal).filter((v): v is number => v !== null)
+      // Managed businesses are run for another owner: their costs and revenue stay out of company totals.
+      const known = biz.filter((b) => b.kind !== 'managed').map(costTotal).filter((v): v is number => v !== null)
       const opex = known.length || shared.length ? known.reduce((n, v) => n + v, 0) + shared.reduce((n, c) => n + c.amount, 0) : null
       return {
         read_me: 'Every figure carries a basis: actual, estimate, sample, unverified, not recorded or not applicable. Never restate an unverified or missing figure as a number.',
@@ -207,9 +208,10 @@ const TOOLS: Record<string, Def> = {
         totals: {
           revenue: { value: null, basis: 'unverified', note: `${owned.filter((b) => b.revenueConnected).length} of ${owned.length} billing sources connected` },
           paying_customers: { value: null, basis: 'unverified', note: 'None verified. None invented.' },
-          operating_expenses_per_month: opex === null ? { value: null, basis: 'not recorded' } : { value: opex, basis: 'estimate', note: `Costs known for ${known.length} of ${biz.length} businesses, plus shared costs` },
+          operating_expenses_per_month: opex === null ? { value: null, basis: 'not recorded' } : { value: opex, basis: 'estimate', note: `Costs known for ${known.length} of ${biz.filter((b) => b.kind !== 'managed').length} owned businesses, plus shared costs` },
         },
         businesses: biz.map((b) => bizSummary(b, company)),
+        managed_for_others: biz.filter((b) => b.kind === 'managed').map((b) => ({ id: b.id, name: b.name, note: 'Run by the founder for its owner. Full workspace, excluded from company totals.' })),
         not_owned_by_company: ents.filter((e) => e.kind === 'external').map((e) => ({ id: e.id, name: e.name, note: e.description })),
       }
     },
@@ -287,7 +289,7 @@ const TOOLS: Record<string, Def> = {
       run_id: runId,
       id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,39}$/).optional().describe('Short lowercase id. Derived from the name when left out'),
       name: z.string().min(1).max(80),
-      kind: z.enum(['owned', 'internal', 'proposed']).describe('owned: a business the company runs. internal: infrastructure it owns. proposed: an idea not validated yet'),
+      kind: z.enum(['owned', 'internal', 'managed', 'proposed']).describe('owned: a business the company runs. internal: infrastructure it owns. managed: a business the founder runs for another owner, kept out of company totals. proposed: an idea not validated yet'),
       stage: z.enum(STAGES as unknown as [Stage, ...Stage[]]).describe('Lifecycle stage, as the founder described it'),
       tagline: z.string().max(140).optional(),
       description: z.string().min(1).max(1200),

@@ -68,7 +68,7 @@ export function Sidebar({ mobile }: { mobile?: boolean }) {
 export function BusinessSelector() {
   const { businesses, scope, set, nav, route } = useStore()
   const current = businesses.find((b) => b.id === scope)
-  const groups = [['owned', 'Owned businesses'], ['internal', 'Internal infrastructure'], ['proposed', 'Proposed ventures']] as const
+  const groups = [['owned', 'Owned businesses'], ['internal', 'Internal infrastructure'], ['managed', 'Managed for others'], ['proposed', 'Proposed ventures']] as const
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -95,7 +95,7 @@ export function BusinessSelector() {
           )
         })}
         <DropdownMenuSeparator />
-        <div className="px-2 py-1.5 text-[11px] leading-snug text-muted-foreground">Consulting clients and other external organizations appear in Ecosystem, not here.</div>
+        <div className="px-2 py-1.5 text-[11px] leading-snug text-muted-foreground">Consulting clients and other external organizations appear in Ecosystem. To run one here, open it and choose Manage as a business.</div>
       </DropdownMenuContent>
     </DropdownMenu>
   )

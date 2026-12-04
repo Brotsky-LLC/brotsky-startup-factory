@@ -391,6 +391,34 @@ export async function updateBiz(t: Tx, id: string, p: BizPatch): Promise<Result>
   return ok()
 }
 
+/**
+ * Turns an external organization into a managed business: one the founder runs for its owner. It
+ * keeps its id, projects, tags and weekly review, gains the full business workspace (stage, health,
+ * autonomy, agents, routines, icon), and stays out of company totals.
+ */
+export async function manageEntity(t: Tx, id: string): Promise<Result<string>> {
+  const [e] = await t.select().from(s.entities).where(and(eq(s.entities.id, id), eq(s.entities.kind, 'external'), eq(s.entities.review, 'accepted'))).for('update')
+  if (!e) return fail('That organization is unavailable.')
+  if (await getBiz(t, id)) return fail(`A business with the id “${id}” already exists.`)
+  const { defaultAutonomy } = await settingsRow(t)
+  const [{ m }] = await t.select({ m: sql<number>`coalesce(max(${s.businesses.sortOrder}), 0)::int` }).from(s.businesses)
+  const url = e.url ?? e.description.match(/https?:\/\/[^\s)<>"']+/)?.[0]?.replace(/[.,;]+$/, '') ?? null
+  await t.insert(s.businesses).values({
+    id, sortOrder: m + 1, name: e.name, kind: 'managed', url, mark: e.mark, hue: e.hue, tagline: e.tagline, description: e.description,
+    ecosystemRole: 'Managed for its owner', stage: 'Launched', autonomy: Math.min(defaultAutonomy, 2) as 1 | 2, health: 'unknown', reviewClass: 'Maintain',
+    revenueConnected: false, agentIds: [], blockers: [], nextAction: '', objectives: [], risks: [],
+    source: e.source, sourceRunId: e.sourceRunId, createdBy: e.createdBy, review: 'accepted',
+  })
+  // Move what hung off the organization before it is deleted (projects would cascade away).
+  await t.update(s.portfolioProjects).set({ businessId: id, entityId: null }).where(eq(s.portfolioProjects.entityId, id))
+  await t.update(s.recordTags).set({ recordKind: 'business' }).where(and(eq(s.recordTags.recordKind, 'external'), eq(s.recordTags.recordId, id)))
+  await t.execute(sql`update routines set spec = jsonb_set(spec, '{subject,kind}', '"business"') where spec->'subject'->>'id' = ${id} and spec->'subject'->>'kind' = 'external'`)
+  await t.delete(s.entities).where(eq(s.entities.id, id))
+  await audit(t, { actor: 'founder', kind: 'decision', text: `Founder now manages ${e.name} as a business (run for its owner, kept out of company totals)` })
+  await bump(t)
+  return ok([{ text: `${e.name} is now a managed business.`, tone: 'success' }], id)
+}
+
 /** Sets or clears (null) a business's uploaded icon. Returns the icon it replaced, so the caller can delete that blob. */
 export async function setBizIcon(t: Tx, id: string, iconUrl: string | null): Promise<Result<{ previous: string | null }>> {
   const b = await getBiz(t, id)
@@ -490,7 +518,7 @@ export async function addRoutine(t: Tx): Promise<Result<string>> {
 export async function addPortfolioReviews(t: Tx): Promise<Result> {
   const [businesses, entities, [maxSort], { timeZone }] = await Promise.all([
     t.select({ id: s.businesses.id, name: s.businesses.name }).from(s.businesses)
-      .where(and(eq(s.businesses.review, 'accepted'), inArray(s.businesses.kind, ['owned', 'internal'])))
+      .where(and(eq(s.businesses.review, 'accepted'), inArray(s.businesses.kind, ['owned', 'internal', 'managed'])))
       .orderBy(asc(s.businesses.sortOrder), asc(s.businesses.id)),
     t.select({ id: s.entities.id, name: s.entities.name }).from(s.entities)
       .where(and(eq(s.entities.review, 'accepted'), eq(s.entities.kind, 'external')))
@@ -498,11 +526,16 @@ export async function addPortfolioReviews(t: Tx): Promise<Result> {
     t.select({ m: sql<number>`coalesce(max(${s.routines.sortOrder}), 0)::int` }).from(s.routines),
     settingsRow(t),
   ])
-  const subjects = [
+  // Match on the reviewed entry, not the routine id: an organization later managed as a business keeps its old review.
+  const reviewed = new Set((await t.select({ id: sql<string>`${s.routines.spec}->'subject'->>'id'` }).from(s.routines)
+    .where(sql`${s.routines.condition} = 'Weekly review' and ${s.routines.spec}->'subject'->>'id' is not null`)).map((r) => r.id))
+  const all = [
     ...businesses.map((b) => ({ ...b, kind: 'business' as const })),
     ...entities.map((e) => ({ ...e, kind: 'external' as const })),
   ]
-  if (!subjects.length) return fail('Add a business or external organization first.')
+  if (!all.length) return fail('Add a business or external organization first.')
+  const subjects = all.filter((x) => !reviewed.has(x.id))
+  if (!subjects.length) return ok([{ text: 'Every portfolio entry already has a weekly review.', tone: 'info' }])
 
   const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']
   const inserted = await t.insert(s.routines).values(subjects.map(({ id, name, kind }, index) => {

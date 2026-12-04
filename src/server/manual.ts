@@ -19,7 +19,7 @@ const money = z.number().min(0).max(1_000_000)
 
 const business = z.object({
   name: z.string().trim().min(1, 'Give it a name.').max(80),
-  kind: z.enum(['owned', 'internal', 'proposed']),
+  kind: z.enum(['owned', 'internal', 'managed', 'proposed']),
   stage: z.enum(STAGES as unknown as [Stage, ...Stage[]]),
   description: z.string().trim().min(1, 'Add a one-line description.').max(1200),
   url: z.union([z.literal(''), z.string().trim().url('That URL does not look right.').max(300)]).optional(),

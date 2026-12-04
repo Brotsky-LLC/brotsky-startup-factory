@@ -253,7 +253,7 @@ function PortfolioSummary({ rows, sim }: { rows: Business[]; sim: boolean }) {
     <>
       <div className="hidden md:block">
         <DataTable label="Portfolio businesses" data={rows} onRowClick={(b) => nav('business', b.id)} columns={[
-            { key: 'name', header: 'Business', className: 'py-1.5', render: (_, b) => <button className="flex max-w-[260px] items-center gap-2 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-ring" onClick={(e) => { e.stopPropagation(); nav('business', b.id) }}><BizMark biz={b} size={20} /><span className="min-w-0"><span className="flex items-center gap-1.5 font-medium">{b.name}{b.simulated && <Badge variant="sim">Sim</Badge>}</span><span className="block truncate text-[11px] text-muted-foreground">{b.tagline}</span></span></button> },
+            { key: 'name', header: 'Business', className: 'py-1.5', render: (_, b) => <button className="flex max-w-[260px] items-center gap-2 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-ring" onClick={(e) => { e.stopPropagation(); nav('business', b.id) }}><BizMark biz={b} size={20} /><span className="min-w-0"><span className="flex items-center gap-1.5 font-medium">{b.name}{b.kind === 'managed' && <Badge variant="warning">Managed</Badge>}{b.simulated && <Badge variant="sim">Sim</Badge>}</span><span className="block truncate text-[11px] text-muted-foreground">{b.tagline}</span></span></button> },
             { key: 'stage', header: 'Stage', className: 'py-1.5', render: (_, b) => <StageBadge stage={b.stage} /> },
             { key: 'health', header: 'Health', className: 'py-1.5', render: (_, b) => <HealthDot health={b.health} /> },
             { key: 'mrr', header: 'MRR', className: 'py-1.5 text-right', render: (_, b) => <RevenueCell b={b} /> },
@@ -486,6 +486,7 @@ export function RevenueCell({ b, kind = 'mrr' }: { b: Business; kind?: 'mrr' | '
   const scenario = useStore((s) => s.scenario)
   const demo = useDemo()
   if (b.kind === 'internal') return <span className="text-muted-foreground">Not commercial</span>
+  if (b.kind === 'managed') return <span className="text-muted-foreground" title="Managed for its owner. Not counted in company totals.">Owner’s books</span>
   if (b.kind !== 'owned') return <span className="text-muted-foreground">—</span>
   if (scenario === 'sim' && demo && isCommercial(b)) return <span className="inline-flex items-center gap-1.5"><span className="num font-mono text-sim">{kind === 'mrr' ? usd(simMrr(b)) : simCustomers(b)}</span><Badge variant="sim">Sim</Badge></span>
   if (!b.revenueConnected) return <BasisBadge basis="unknown" />

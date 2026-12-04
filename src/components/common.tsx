@@ -127,7 +127,7 @@ export function StageBadge({ stage }: { stage: Stage }) {
   return <Badge variant={stage === 'Revenue Generating' || stage === 'Scaling' || stage === 'Autonomous Operations' ? 'success' : PHASE_VARIANT[STAGE_PHASE[stage]]}>{stage}</Badge>
 }
 export function KindBadge({ kind, simulated }: { kind: EntityKind; simulated?: boolean }) {
-  const v: Record<EntityKind, BadgeVariant> = { parent: 'primary', orchestrator: 'primary', owned: 'outline', internal: 'info', channel: 'outline', proposed: 'dashed', client: 'warning', external: 'default' }
+  const v: Record<EntityKind, BadgeVariant> = { parent: 'primary', orchestrator: 'primary', owned: 'outline', internal: 'info', managed: 'warning', channel: 'outline', proposed: 'dashed', client: 'warning', external: 'default' }
   return <span className="inline-flex items-center gap-1"><Badge variant={v[kind]}>{KIND_LABEL[kind]}</Badge>{simulated && <Badge variant="sim">Simulated</Badge>}</span>
 }
 export function HealthDot({ health, label = true }: { health: Health; label?: boolean }) {

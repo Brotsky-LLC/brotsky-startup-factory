@@ -231,7 +231,7 @@ function RoutineSetup() {
     ...(canSchedule(c.id) ? [{ value: c.id as string, label: `${c.name} · Default` }] : []),
     ...clientAccounts.filter((a) => a.clientId === c.id).map((a) => ({ value: a.id, label: `${c.name} · ${a.name}${canSchedule(c.id) ? '' : ' (on demand)'}` })),
   ])]
-  const hasPortfolio = businesses.some((b) => b.kind === 'owned' || b.kind === 'internal') || entities.some((e) => e.kind === 'external')
+  const hasPortfolio = businesses.some((b) => b.kind === 'owned' || b.kind === 'internal' || b.kind === 'managed') || entities.some((e) => e.kind === 'external')
   return (
     <div className="space-y-3">
       <Card>

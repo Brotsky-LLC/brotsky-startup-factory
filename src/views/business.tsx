@@ -17,7 +17,7 @@ import { Switch } from '@/components/kit/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/kit/tabs'
 import { DataTable, type DataColumn } from '@/components/kit/data-table'
 import { AUTONOMY, PROJECT_STATUSES, REVIEW_DAY_MAX, STAGES, reviewMilestoneDays, type Business, type ProjectStatus, type ProjectSubject, type ReviewClass } from '@/data/core'
-import { savePortfolioProjectAction, saveReviewMilestoneDaysAction } from '@/app/actions'
+import { manageEntityAction, savePortfolioProjectAction, saveReviewMilestoneDaysAction } from '@/app/actions'
 import type { EntityRow, Snapshot } from '@/server/snapshot'
 import type { Agent } from '@/data/agents'
 import { bizCost, isCommercial, knownSum, simCustomers, simMrr } from '@/lib/metrics'
@@ -86,7 +86,7 @@ export function Businesses() {
   const [tag, setTag] = React.useState('')
   const visibleOthers = tag ? others.filter((e) => recordTags[`external:${e.id}`]?.includes(tag)) : others
   const businessTags = [...businesses.flatMap((b) => recordTags[`business:${b.id}`] ?? []), ...others.flatMap((e) => recordTags[`external:${e.id}`] ?? [])]
-  const groups = [['owned', 'Owned businesses'], ['internal', 'Internal infrastructure'], ['proposed', 'Proposed ventures']] as const
+  const groups = [['owned', 'Owned businesses'], ['internal', 'Internal infrastructure'], ['managed', 'Managed for others'], ['proposed', 'Proposed ventures']] as const
   return (
     <>
       <PageHeader title="Businesses" desc={`Everything ${settings.companyName ?? 'the company'} owns or is considering, separated from the companies it only works with.`} />
@@ -96,13 +96,13 @@ export function Businesses() {
           {businesses.length === 0 && <Card><CardContent className="p-3.5"><Empty title="No businesses yet">Add businesses yourself in setup, or connect an AI client to propose them through the Factory MCP for your review.</Empty></CardContent></Card>}
           <TagFilter tags={businessTags} value={tag} onChange={setTag} />
           {groups.map(([kind, label]) => { const rows = businesses.filter((b) => b.kind === kind && (!tag || recordTags[`business:${b.id}`]?.includes(tag))); if (!rows.length) return null; return (
-            <Card key={kind}><CardHeader><CardTitle>{label}</CardTitle><span className="text-[11.5px] text-muted-foreground">{kind === 'internal' ? 'Judged by productivity gains and cost savings, not by revenue' : kind === 'proposed' ? 'Unvalidated. Not launched.' : `${rows.length} businesses`}</span></CardHeader><BusinessTable rows={rows} /></Card>) })}
+            <Card key={kind}><CardHeader><CardTitle>{label}</CardTitle><span className="text-[11.5px] text-muted-foreground">{kind === 'internal' ? 'Judged by productivity gains and cost savings, not by revenue' : kind === 'managed' ? `Run by you for their owners. Kept out of ${settings.companyName ?? 'company'} totals.` : kind === 'proposed' ? 'Unvalidated. Not launched.' : `${rows.length} businesses`}</span></CardHeader><BusinessTable rows={rows} /></Card>) })}
           <Card>
             <CardHeader><CardTitle>Not owned by {settings.companyName ?? 'the company'}</CardTitle><span className="text-[11.5px] text-muted-foreground">Shown for context. These never appear in portfolio totals.</span></CardHeader>
             {visibleOthers.length === 0 ? <div className="p-3.5">{tag ? <Empty title="No matches for this tag">Choose another tag to see other organizations.</Empty> : <Empty title="No other entities yet">Consulting clients, external relationships and partners appear here once you add them in setup, or an AI client proposes them and you accept them.</Empty>}</div> : (
             <div className="grid gap-px bg-border md:grid-cols-2 xl:grid-cols-4">
               {visibleOthers.map((e) => (
-                <div key={e.id} className="bg-card p-3.5"><div className="mb-1.5 flex items-center gap-2"><BizMark biz={e} size={22} /><span className="text-[12.5px] font-semibold">{e.name}</span></div><div className="flex flex-wrap items-center gap-1.5"><KindBadge kind={e.kind} />{!demo && <SourceBadge source={(e as { source?: string }).source} runId={(e as { sourceRunId?: string }).sourceRunId} />}</div><p className="mt-1.5 text-xs leading-snug text-muted-foreground">{e.description}</p>{e.kind === 'external' && <Button variant="link" size="xs" className="mt-2 px-0" onClick={() => nav('business', e.id)}>Open {e.name} workspace<ArrowRight /></Button>}</div>))}
+                <div key={e.id} className="bg-card p-3.5"><div className="mb-1.5 flex items-center gap-2"><BizMark biz={e} size={22} /><span className="text-[12.5px] font-semibold">{e.name}</span></div><div className="flex flex-wrap items-center gap-1.5"><KindBadge kind={e.kind} />{!demo && <SourceBadge source={(e as { source?: string }).source} runId={(e as { sourceRunId?: string }).sourceRunId} />}</div><p className="mt-1.5 text-xs leading-snug text-muted-foreground">{e.description}</p>{e.kind === 'external' && <div className="mt-2 flex flex-wrap items-center gap-x-4"><Button variant="link" size="xs" className="px-0" onClick={() => nav('business', e.id)}>Open {e.name} workspace<ArrowRight /></Button>{!demo && <ManageAsBusiness entity={e} size="xs" />}</div>}</div>))}
             </div>)}
           </Card>
         </TabsContent>
@@ -316,11 +316,32 @@ function ProjectRow({ project: p, tags, activeTag, onTag, onEdit }: { project: P
   </li>
 }
 
+/** Converts an external organization into a managed business, after a confirmation. */
+function ManageAsBusiness({ entity, size = 'sm' }: { entity: Pick<EntityRow, 'id' | 'name'>; size?: 'sm' | 'xs' }) {
+  const { call, nav } = useStore()
+  const [open, setOpen] = React.useState(false)
+  const [busy, startBusy] = React.useTransition()
+  return <Dialog open={open} onOpenChange={(next) => { if (!busy) setOpen(next) }}>
+    <DialogTrigger asChild><Button variant={size === 'xs' ? 'link' : 'outline'} size={size} className={size === 'xs' ? 'px-0' : undefined}>Manage as a business</Button></DialogTrigger>
+    <DialogContent hideClose={busy}>
+      <DialogHeader><DialogTitle>Manage {entity.name} as a business?</DialogTitle><DialogDescription>For organizations you run day to day but don’t own.</DialogDescription></DialogHeader>
+      <DialogBody className="space-y-2 text-[12.5px]">
+        <p>{entity.name} gets the full business workspace: stage, health, autonomy, agents, routines and its app icon. It appears under <b>Managed for others</b> on Businesses, the Command Center and the business switcher.</p>
+        <p className="text-muted-foreground">Its projects, tags and weekly review move with it. Its revenue and costs stay out of your company totals.</p>
+      </DialogBody>
+      <DialogFooter>
+        <Button type="button" variant="outline" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button>
+        <Button type="button" disabled={busy} onClick={() => startBusy(async () => { const res = await call(manageEntityAction(entity.id)); if (res?.ok) { setOpen(false); nav('business', entity.id) } })}>{busy ? 'Converting…' : 'Manage as a business'}</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
+}
+
 function ExternalWorkspace({ entity }: { entity: EntityRow }) {
   const { knowledge } = useStore()
   const reviews = knowledge.filter((doc) => doc.biz === entity.name && doc.type === 'Business review')
   return <>
-    <PageHeader title={entity.name} desc={entity.description}><KindBadge kind={entity.kind} /><EngineeringWorkspaceLink businessId={entity.id} /></PageHeader>
+    <PageHeader title={entity.name} desc={entity.description}><KindBadge kind={entity.kind} /><ManageAsBusiness entity={entity} /><EngineeringWorkspaceLink businessId={entity.id} /></PageHeader>
     <div className="space-y-4">
       <RecordTags kind="external" id={entity.id} name={entity.name} />
       <ProjectsPanel subject={{ id: entity.id, kind: 'external' }} />

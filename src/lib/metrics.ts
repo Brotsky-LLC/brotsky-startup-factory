@@ -9,7 +9,10 @@ export const knownSum = (vals: (number | null | undefined)[]) => {
 }
 export const bizCost = (b: Business) => (b.costs ? b.costs.infra + b.costs.ai + b.costs.marketing + b.costs.tools : null)
 export const sharedTotal = () => knownSum(SHARED_COSTS.map((c) => c.amount))
+/** Businesses the company owns and runs. Managed businesses are run for someone else and stay out of these totals. */
 export const isOperating = (b: Business) => b.kind === 'owned' || b.kind === 'internal'
+/** Run by the founder for another owner (e.g. a client's product). Full workspace, excluded from company rollups. */
+export const isManaged = (b: Pick<Business, 'kind'>) => b.kind === 'managed'
 /** Businesses that would sell to external customers. */
 export const isCommercial = (b: Business) => b.kind === 'owned'
 /** Budget utilization in percent, when both the budget and the costs are known. */
