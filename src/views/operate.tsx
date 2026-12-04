@@ -11,7 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/kit/card'
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/kit/dialog'
 import { Field, Input, Textarea } from '@/components/kit/input'
 import { Select } from '@/components/kit/select'
-import { Table, TBody, TD, TH, THead, TR } from '@/components/kit/table'
+import { DataTable, type DataColumn } from '@/components/kit/data-table'
 import { Tooltip } from '@/components/kit/tooltip'
 import { type Business } from '@/data/core'
 import { EXPERIMENT_STAGES, type Experiment } from '@/data/misc'
@@ -189,8 +189,17 @@ export function GrowthPanel({ bizId }: { bizId?: string }) {
 
       {!single && (
         <Card className="mt-4"><CardHeader><CardTitle>Funnel by business</CardTitle></CardHeader>
-          <Table><THead><TR><TH>Business</TH><TH className="text-right">Visits</TH><TH className="text-right">Leads</TH><TH className="text-right">Sign-ups</TH><TH className="text-right">Activation</TH><TH className="text-right">Paying customers</TH><TH className="text-right">AI visibility</TH><TH className="text-right">Organic</TH><TH>Experiments</TH></TR></THead>
-            <TBody>{commercial.length === 0 && <TR><TD colSpan={9}><Empty title="No commercial businesses yet" /></TD></TR>}{commercial.map((b) => <TR key={b.id}><TD><BizName id={b.id} className="font-medium" /></TD><TD className="num text-right font-mono">{num(b.growth?.visits)}</TD><TD className="num text-right font-mono">{num(b.growth?.leads)}</TD><TD className="num text-right font-mono">{num(b.growth?.signups)}</TD><TD className="num text-right font-mono">{b.growth?.signups ? pct((b.growth.activated / b.growth.signups) * 100) : '—'}</TD><TD className="text-right"><RevenueCell b={b} kind="customers" /></TD><TD className="num text-right font-mono">{b.growth ? `${b.growth.aiVisibility}%` : '—'}</TD><TD className="num text-right font-mono">{num(b.growth?.organic)}</TD><TD className="num font-mono text-xs">{experiments.filter((e) => e.biz === b.id && e.status !== 'Completed').length} open</TD></TR>)}</TBody></Table></Card>
+          <DataTable label="Funnel by business" data={commercial} emptyState={<Empty title="No commercial businesses yet" />} columns={[
+            { key: 'name', header: 'Business', render: (_, b) => <BizName id={b.id} className="font-medium" /> },
+            { key: 'growth.visits', header: 'Visits', className: 'num text-right font-mono', render: (_, b) => num(b.growth?.visits) },
+            { key: 'growth.leads', header: 'Leads', className: 'num text-right font-mono', render: (_, b) => num(b.growth?.leads) },
+            { key: 'growth.signups', header: 'Sign-ups', className: 'num text-right font-mono', render: (_, b) => num(b.growth?.signups) },
+            { key: 'activation', header: 'Activation', className: 'num text-right font-mono', render: (_, b) => b.growth?.signups ? pct((b.growth.activated / b.growth.signups) * 100) : '—' },
+            { key: 'customers', header: 'Paying customers', className: 'text-right', render: (_, b) => <RevenueCell b={b} kind="customers" /> },
+            { key: 'growth.aiVisibility', header: 'AI visibility', className: 'num text-right font-mono', render: (_, b) => b.growth ? `${b.growth.aiVisibility}%` : '—' },
+            { key: 'growth.organic', header: 'Organic', className: 'num text-right font-mono', render: (_, b) => num(b.growth?.organic) },
+            { key: 'experiments', header: 'Experiments', className: 'num font-mono text-xs', render: (_, b) => `${experiments.filter((e) => e.biz === b.id && e.status !== 'Completed').length} open` },
+          ]} /></Card>
       )}
 
       <div className="mt-5 mb-2 flex items-center justify-between gap-2"><h2 className="text-sm font-semibold">Growth experiments</h2><span className="text-[11.5px] text-muted-foreground">Identify → hypothesize → budget → define success → execute → measure → scale, modify or stop</span></div>
@@ -257,8 +266,19 @@ export function EngineeringPanel({ bizId }: { bizId?: string }) {
       <div className="mt-4 grid gap-4 xl:grid-cols-[1.3fr_1fr]">
         <Card>
           <CardHeader><CardTitle>By business</CardTitle></CardHeader>
-          <Table><THead><TR><TH>Business</TH><TH className="text-right">Open PRs</TH><TH className="text-right">Broken CI</TH><TH className="text-right">Conflicts</TH><TH className="text-right">Merged</TH><TH className="text-right">CI spend</TH><TH>Deploy</TH><TH className="text-right">Errors</TH><TH className="text-right">Coverage</TH><TH className="text-right">Debt</TH><TH><span className="sr-only">Link</span></TH></TR></THead>
-            <TBody>{soft.map((b) => <TR key={b.id}><TD><BizName id={b.id} className="font-medium" /></TD><TD className="num text-right font-mono">{b.eng.openPRs}</TD><TD className={cn('num text-right font-mono', b.eng.brokenCI > 0 && 'font-semibold text-danger')}>{b.eng.brokenCI}</TD><TD className={cn('num text-right font-mono', b.eng.conflicts > 0 && 'text-warning')}>{b.eng.conflicts}</TD><TD className="num text-right font-mono">{b.eng.mergedMo}</TD><TD className="num text-right font-mono">{usd(b.eng.ciSpend)}</TD><TD>{b.eng.deploy === 'none' ? <span className="text-muted-foreground">Library</span> : <HealthDot health={b.eng.deploy === 'healthy' ? 'healthy' : 'watch'} label={false} />}<span className="ml-1.5 capitalize">{b.eng.deploy === 'none' ? '' : b.eng.deploy}</span></TD><TD className="num text-right font-mono">{b.eng.prodErrors}</TD><TD className="num text-right font-mono">{b.eng.coverage}%</TD><TD className="num text-right font-mono">{b.eng.debt}</TD><TD><Tooltip content="Open in Mergeboat"><a href="https://mergeboat.example" target="_blank" rel="noreferrer" aria-label={`Open ${b.name} in Mergeboat`} className="text-muted-foreground hover:text-foreground"><ExternalLink className="size-3.5" /></a></Tooltip></TD></TR>)}</TBody></Table>
+          <DataTable label="Engineering by business" data={soft} columns={[
+            { key: 'name', header: 'Business', render: (_, b) => <BizName id={b.id} className="font-medium" /> },
+            { key: 'eng.openPRs', header: 'Open PRs', className: 'num text-right font-mono' },
+            { key: 'eng.brokenCI', header: 'Broken CI', className: 'num text-right font-mono', render: (v: number) => <span className={cn(v > 0 && 'font-semibold text-danger')}>{v}</span> },
+            { key: 'eng.conflicts', header: 'Conflicts', className: 'num text-right font-mono', render: (v: number) => <span className={cn(v > 0 && 'text-warning')}>{v}</span> },
+            { key: 'eng.mergedMo', header: 'Merged', className: 'num text-right font-mono' },
+            { key: 'eng.ciSpend', header: 'CI spend', className: 'num text-right font-mono', render: (v) => usd(v) },
+            { key: 'eng.deploy', header: 'Deploy', render: (_, b) => <>{b.eng.deploy === 'none' ? <span className="text-muted-foreground">Library</span> : <HealthDot health={b.eng.deploy === 'healthy' ? 'healthy' : 'watch'} label={false} />}<span className="ml-1.5 capitalize">{b.eng.deploy === 'none' ? '' : b.eng.deploy}</span></> },
+            { key: 'eng.prodErrors', header: 'Errors', className: 'num text-right font-mono' },
+            { key: 'eng.coverage', header: 'Coverage', className: 'num text-right font-mono', render: (v) => `${v}%` },
+            { key: 'eng.debt', header: 'Debt', className: 'num text-right font-mono' },
+            { key: 'link', header: 'Link', headerClassName: '[&>div]:sr-only', render: (_, b) => <Tooltip content="Open in Mergeboat"><a href="https://mergeboat.example" target="_blank" rel="noreferrer" aria-label={`Open ${b.name} in Mergeboat`} className="text-muted-foreground hover:text-foreground"><ExternalLink className="size-3.5" /></a></Tooltip> },
+          ]} />
         </Card>
         <Card>
           <CardHeader><CardTitle>Merged pull requests per week</CardTitle><BasisBadge basis={demo ? 'sample' : 'estimate'} /></CardHeader>
@@ -269,10 +289,14 @@ export function EngineeringPanel({ bizId }: { bizId?: string }) {
       <Card className="mt-4">
         <CardHeader><CardTitle><Wrench />AI-assisted remediation</CardTitle><span className="text-[11.5px] text-muted-foreground">Dispatch to a coding agent. QA verifies on a preview before anything is marked fixed.</span></CardHeader>
         {queue.length === 0 ? <div className="p-3.5"><Empty title="Nothing to remediate" /></div> : (
-          <Table><THead><TR><TH>Issue</TH><TH>Type</TH><TH>Business</TH><TH>Reference</TH><TH>Status</TH><TH className="text-right">Action</TH></TR></THead>
-            <TBody>{queue.map((r) => <TR key={r.id}><TD className="font-medium">{r.issue}</TD><TD><Badge variant={r.type === 'Broken CI' ? 'danger' : r.type === 'Merge conflict' ? 'warning' : 'default'}>{r.type}</Badge></TD><TD><BizName id={r.biz} /></TD><TD className="num font-mono text-xs text-muted-foreground">{r.ref}</TD>
-              <TD>{r.status === 'open' ? <Badge>Open</Badge> : r.status === 'dispatched' ? <Badge variant="primary"><Loader2 className="animate-spin" />Agent working</Badge> : r.status === 'verifying' ? <Badge variant="info"><Loader2 className="animate-spin" />QA verifying</Badge> : <Badge variant="success"><Check />Verified</Badge>}</TD>
-              <TD className="text-right">{r.status === 'open' ? <Button variant="outline" size="xs" onClick={() => dispatchRemediation(r.id)}><Send />Dispatch agent</Button> : <span className="text-[11px] text-muted-foreground">{r.status === 'verified' ? 'Ready to merge' : 'Simulated'}</span>}</TD></TR>)}</TBody></Table>)}
+          <DataTable label="Remediation queue" data={queue} columns={[
+            { key: 'issue', header: 'Issue', className: 'font-medium' },
+            { key: 'type', header: 'Type', render: (_, r) => <Badge variant={r.type === 'Broken CI' ? 'danger' : r.type === 'Merge conflict' ? 'warning' : 'default'}>{r.type}</Badge> },
+            { key: 'biz', header: 'Business', render: (_, r) => <BizName id={r.biz} /> },
+            { key: 'ref', header: 'Reference', className: 'num font-mono text-xs text-muted-foreground' },
+            { key: 'status', header: 'Status', render: (_, r) => r.status === 'open' ? <Badge>Open</Badge> : r.status === 'dispatched' ? <Badge variant="primary"><Loader2 className="animate-spin" />Agent working</Badge> : r.status === 'verifying' ? <Badge variant="info"><Loader2 className="animate-spin" />QA verifying</Badge> : <Badge variant="success"><Check />Verified</Badge> },
+            { key: 'action', header: 'Action', className: 'text-right', render: (_, r) => r.status === 'open' ? <Button variant="outline" size="xs" onClick={() => dispatchRemediation(r.id)}><Send />Dispatch agent</Button> : <span className="text-[11px] text-muted-foreground">{r.status === 'verified' ? 'Ready to merge' : 'Simulated'}</span> },
+          ]} />)}
       </Card>
     </>
   )
@@ -344,7 +368,12 @@ export function MarketingPanel({ bizId }: { bizId?: string }) {
             </CardContent>
           </Card>
           <Card><CardHeader><CardTitle>Content performance</CardTitle></CardHeader>
-            <Table><THead><TR><TH>Content</TH><TH className="text-right">Visits</TH><TH className="text-right">Sign-ups</TH><TH className="text-right">Paid</TH></TR></THead><TBody>{perf.map((p) => <TR key={p.biz}><TD><div className="max-w-52 truncate font-medium">{p.title}</div><BizName id={p.biz} className="text-[11px] text-muted-foreground" /></TD><TD className="num text-right font-mono">{p.visits}</TD><TD className="num text-right font-mono">{p.signups}</TD><TD className="text-right"><BasisBadge basis="unknown" /></TD></TR>)}</TBody></Table></Card>
+            <DataTable label="Content performance" data={perf} columns={[
+              { key: 'title', header: 'Content', render: (_, p) => <><div className="max-w-52 truncate font-medium">{p.title}</div><BizName id={p.biz} className="text-[11px] text-muted-foreground" /></> },
+              { key: 'visits', header: 'Visits', className: 'num text-right font-mono' },
+              { key: 'signups', header: 'Sign-ups', className: 'num text-right font-mono' },
+              { key: 'paid', header: 'Paid', className: 'text-right', render: () => <BasisBadge basis="unknown" /> },
+            ]} /></Card>
         </div>
       </div>
       <div className="mt-4 grid gap-4 xl:grid-cols-3">
@@ -430,18 +459,24 @@ export function FinancePanel({ bizId }: { bizId?: string }) {
         <CardHeader><CardTitle>Profit and loss by business</CardTitle>
           <div className="flex items-center gap-2 text-xs text-muted-foreground">Allocate shared costs<Select ariaLabel="Shared cost allocation" className="h-7 text-xs" value={alloc} onChange={setAlloc} options={[{ value: 'cost', label: 'By direct cost' }, { value: 'even', label: 'Evenly' }, { value: 'usage', label: 'By engineering usage' }]} /></div>
         </CardHeader>
-        <Table><THead><TR><TH>Business</TH><TH className="text-right">MRR</TH><TH className="text-right">Infra</TH><TH className="text-right">AI</TH><TH className="text-right">Marketing</TH><TH className="text-right">Tools</TH><TH className="text-right">Shared (allocated)</TH><TH className="text-right">Total cost</TH><TH className="text-right">Profit</TH><TH>Monthly budget</TH><TH>Utilization</TH></TR></THead>
-          <TBody>
-            {tableRows.length === 0 && <TR><TD colSpan={11}><Empty title="No businesses yet">Costs and budgets appear per business once businesses are accepted into the portfolio.</Empty></TD></TR>}
-            {tableRows.map((b) => { const c = bizCost(b); const sh = isOperating(b) && shared !== null ? Math.round(sharedN * share(b)) : 0; const total = c === null ? null : c + (view === 'direct' ? 0 : sh); const u = b.budget && c !== null ? (c / b.budget) * 100 : null; const rev = sim && isCommercial(b) ? simMrr(b) : b.revenueConnected ? b.mrr ?? 0 : null; return (
-              <TR key={b.id}><TD><BizName id={b.id} className="font-medium" />{b.kind === 'proposed' && <Badge variant="dashed" className="ml-1.5">Proposed</Badge>}</TD><TD className="text-right"><RevenueCell b={b} /></TD>
-                {(['infra', 'ai', 'marketing', 'tools'] as const).map((k) => <TD key={k} className="num text-right font-mono text-muted-foreground">{usd(b.costs?.[k])}</TD>)}
-                <TD className="num text-right font-mono text-muted-foreground">{usd(sh)}</TD><TD className="num text-right font-mono font-medium">{usd(total)}</TD>
-                <TD className="text-right">{b.kind === 'internal' ? <span className="text-xs text-muted-foreground">{b.internalSavingsHrs != null ? `${b.internalSavingsHrs} h saved` : '—'}</span> : rev === null || total === null ? <span className="text-muted-foreground">—</span> : <span className={cn('num font-mono', rev - total >= 0 ? 'text-success' : 'text-danger', sim && 'text-sim')}>{usd(rev - total)}</span>}</TD>
-                <TD><div className="flex items-center gap-1 text-muted-foreground">$<Input id={`budget-${b.id}`} aria-label={`Monthly budget for ${b.name}`} type="number" min={0} step={10} className="h-7 w-20" value={b.budget ?? ''} placeholder="—" onChange={(e) => updateBiz(b.id, { budget: e.target.value === '' ? null : Math.max(0, Number(e.target.value)) })} /></div></TD>
-                <TD>{u === null ? <span className="text-[11px] text-muted-foreground">—</span> : <div className="flex items-center gap-2"><div className="h-1 w-16 overflow-hidden rounded-full bg-border"><div className={cn('h-full', u > 95 ? 'bg-danger' : u > 80 ? 'bg-warning' : 'bg-success')} style={{ width: `${Math.min(100, u)}%` }} /></div><span className="num font-mono text-[11px]">{pct(u)}</span></div>}</TD></TR>) })}
-            {!single && demo && <TR className="bg-subtle"><TD className="font-medium">Demo Holdings, LLC · Consulting <Badge variant="warning" className="ml-1.5">Separate from product</Badge></TD><TD className="text-right"><BasisBadge basis="unknown" /></TD><TD colSpan={9} className="text-xs text-muted-foreground">Consulting revenue from clients is tracked on its own line and never blended into product MRR. Harborline and Shiftwatch are external relationships, not portfolio businesses.</TD></TR>}
-          </TBody></Table>
+        <DataTable label="Costs and budgets by business" data={tableRows}
+          emptyState={<Empty title="No businesses yet">Costs and budgets appear per business once businesses are accepted into the portfolio.</Empty>}
+          columns={(() => {
+            const sh = (b: typeof tableRows[number]) => isOperating(b) && shared !== null ? Math.round(sharedN * share(b)) : 0
+            const total = (b: typeof tableRows[number]) => { const c = bizCost(b); return c === null ? null : c + (view === 'direct' ? 0 : sh(b)) }
+            const cols: DataColumn<typeof tableRows[number]>[] = [
+              { key: 'name', header: 'Business', render: (_, b) => <><BizName id={b.id} className="font-medium" />{b.kind === 'proposed' && <Badge variant="dashed" className="ml-1.5">Proposed</Badge>}</> },
+              { key: 'mrr', header: 'MRR', className: 'text-right', render: (_, b) => <RevenueCell b={b} /> },
+              ...([['infra', 'Infra'], ['ai', 'AI'], ['marketing', 'Marketing'], ['tools', 'Tools']] as const).map(([k, h]) => ({ key: `costs.${k}`, header: h, className: 'num text-right font-mono text-muted-foreground', render: (v: number | null | undefined) => usd(v) })),
+              { key: 'shared', header: 'Shared (allocated)', className: 'num text-right font-mono text-muted-foreground', render: (_, b) => usd(sh(b)) },
+              { key: 'total', header: 'Total cost', className: 'num text-right font-mono font-medium', render: (_, b) => usd(total(b)) },
+              { key: 'profit', header: 'Profit', className: 'text-right', render: (_, b) => { const t = total(b); const rev = sim && isCommercial(b) ? simMrr(b) : b.revenueConnected ? b.mrr ?? 0 : null; return b.kind === 'internal' ? <span className="text-xs text-muted-foreground">{b.internalSavingsHrs != null ? `${b.internalSavingsHrs} h saved` : '—'}</span> : rev === null || t === null ? <span className="text-muted-foreground">—</span> : <span className={cn('num font-mono', rev - t >= 0 ? 'text-success' : 'text-danger', sim && 'text-sim')}>{usd(rev - t)}</span> } },
+              { key: 'budget', header: 'Monthly budget', render: (_, b) => <div className="flex items-center gap-1 text-muted-foreground">$<Input id={`budget-${b.id}`} aria-label={`Monthly budget for ${b.name}`} type="number" min={0} step={10} className="h-7 w-20" value={b.budget ?? ''} placeholder="—" onChange={(e) => updateBiz(b.id, { budget: e.target.value === '' ? null : Math.max(0, Number(e.target.value)) })} /></div> },
+              { key: 'utilization', header: 'Utilization', render: (_, b) => { const c = bizCost(b); const u = b.budget && c !== null ? (c / b.budget) * 100 : null; return u === null ? <span className="text-[11px] text-muted-foreground">—</span> : <div className="flex items-center gap-2"><div className="h-1 w-16 overflow-hidden rounded-full bg-border"><div className={cn('h-full', u > 95 ? 'bg-danger' : u > 80 ? 'bg-warning' : 'bg-success')} style={{ width: `${Math.min(100, u)}%` }} /></div><span className="num font-mono text-[11px]">{pct(u)}</span></div> } },
+            ]
+            return cols
+          })()} />
+        {!single && demo && <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-t border-border bg-subtle px-3 py-2 text-[12.5px]"><span className="font-medium">Demo Holdings, LLC · Consulting <Badge variant="warning" className="ml-1.5">Separate from product</Badge></span><BasisBadge basis="unknown" /><span className="text-xs text-muted-foreground">Consulting revenue from clients is tracked on its own line and never blended into product MRR. Harborline and Shiftwatch are external relationships, not portfolio businesses.</span></div>}
       </Card>
 
       <div className="mt-4 grid gap-4 xl:grid-cols-2">
@@ -456,7 +491,11 @@ export function FinancePanel({ bizId }: { bizId?: string }) {
           </CardContent></Card>
         ) : (
           <Card><CardHeader><CardTitle>Shared portfolio infrastructure</CardTitle><span className="num font-mono text-xs text-muted-foreground">{usd(shared)} a month</span></CardHeader>
-            {SHARED_COSTS.length === 0 ? <div className="p-3.5"><Empty title="No shared costs recorded">Hosting, AI plans and tools shared across businesses appear here when recorded with record_cost (shared) or by you.</Empty></div> : <Table><THead><TR><TH>Item</TH><TH>Category</TH><TH className="text-right">Monthly</TH></TR></THead><TBody>{SHARED_COSTS.map((c) => <TR key={c.id}><TD>{c.name}</TD><TD className="text-muted-foreground">{c.category}</TD><TD className="num text-right font-mono">{usd(c.amount)}</TD></TR>)}</TBody></Table>}</Card>
+            {SHARED_COSTS.length === 0 ? <div className="p-3.5"><Empty title="No shared costs recorded">Hosting, AI plans and tools shared across businesses appear here when recorded with record_cost (shared) or by you.</Empty></div> : <DataTable label="Shared portfolio infrastructure" data={SHARED_COSTS} columns={[
+              { key: 'name', header: 'Item' },
+              { key: 'category', header: 'Category', className: 'text-muted-foreground' },
+              { key: 'amount', header: 'Monthly', className: 'num text-right font-mono', render: (v) => usd(v) },
+            ]} />}</Card>
         )}
       </div>
 
@@ -464,8 +503,11 @@ export function FinancePanel({ bizId }: { bizId?: string }) {
         <div className="mt-4 grid gap-4 xl:grid-cols-[1.3fr_1fr]">
           <Card>
             <CardHeader><CardTitle>Compare businesses</CardTitle><span className="flex items-center gap-2 text-[11.5px] text-muted-foreground">Assessment by the Financial Analyst agent <BasisBadge basis="sample" /></span></CardHeader>
-            <Table><THead><TR><TH>Business</TH><TH>Profitability</TH><TH>Growth potential</TH><TH>Capital efficiency</TH><TH>Low maintenance burden</TH><TH>Ecosystem value</TH><TH className="text-right">Break-even customers</TH></TR></THead>
-              <TBody>{[...ops, ...extra].map((b) => { const sc = SCORES[b.id] ?? [null, 3, 3, 3, 3]; return <TR key={b.id}><TD><BizName id={b.id} className="font-medium" /></TD>{sc.map((v, i) => <TD key={i}>{i === 0 && b.kind === 'internal' ? <span className="text-xs text-muted-foreground">n/a</span> : <Dots v={v} />}</TD>)}<TD className="text-right">{b.sim?.price ? <span className="num font-mono">{Math.ceil((Math.max(bizCost(b) ?? 0, 232 * Number(b.kind === 'proposed')) + Math.round(sharedN * (isOperating(b) ? share(b) : 0))) / b.sim.price)} <span className="text-[11px] text-muted-foreground">at {usd(b.sim.price)}</span></span> : <span className="text-xs text-muted-foreground">n/a</span>}</TD></TR> })}</TBody></Table>
+            <DataTable label="Compare businesses" data={[...ops, ...extra]} columns={[
+              { key: 'name', header: 'Business', render: (_, b) => <BizName id={b.id} className="font-medium" /> },
+              ...['Profitability', 'Growth potential', 'Capital efficiency', 'Low maintenance burden', 'Ecosystem value'].map((h, i): DataColumn<typeof ops[number]> => ({ key: `score-${i}`, header: h, render: (_, b) => { const v = (SCORES[b.id] ?? [null, 3, 3, 3, 3])[i]; return i === 0 && b.kind === 'internal' ? <span className="text-xs text-muted-foreground">n/a</span> : <Dots v={v} /> } })),
+              { key: 'breakEven', header: 'Break-even customers', className: 'text-right', render: (_, b) => b.sim?.price ? <span className="num font-mono">{Math.ceil((Math.max(bizCost(b) ?? 0, 232 * Number(b.kind === 'proposed')) + Math.round(sharedN * (isOperating(b) ? share(b) : 0))) / b.sim.price)} <span className="text-[11px] text-muted-foreground">at {usd(b.sim.price)}</span></span> : <span className="text-xs text-muted-foreground">n/a</span> },
+            ]} />
             <div className="border-t border-border px-3.5 py-2 text-[11.5px] text-muted-foreground">Break-even counts are projections at assumed prices. Profitability stays unverified until revenue is connected.</div>
           </Card>
           <AIBrief title="Monthly capital allocation recommendation" footer={<><BasisBadge basis="projection" /><span className="text-[11px] text-muted-foreground">Demo edition · Financial Analyst and Business Strategist agents</span></>}>

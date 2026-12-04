@@ -11,7 +11,7 @@ import { Select } from '@/components/kit/select'
 import { Input } from '@/components/kit/input'
 import { Switch } from '@/components/kit/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/kit/tabs'
-import { Table, TBody, TD, TH, THead, TR } from '@/components/kit/table'
+import { DataTable, type DataColumn } from '@/components/kit/data-table'
 import { type ClientId, type ToolMode } from '@/data/control'
 import { cn, usd } from '@/lib/utils'
 import { knownSum } from '@/lib/metrics'
@@ -182,9 +182,13 @@ function DataAccess() {
               </button>
               {isOpen && (
                 <div className="border-t border-border">
-                  <Table><THead><TR><TH>Tool</TH><TH>Access</TH><TH>What it does</TH><TH>Needs level</TH><TH>Rule the server enforces</TH></TR></THead>
-                    <TBody>{tools.map((t) => <TR key={t.name}><TD><code className="font-mono text-[11.5px]">{t.name}</code></TD><TD><ModeBadge mode={t.mode} /></TD><TD className="text-xs">{t.does}</TD><TD><AutonomyBadge level={t.min} /></TD><TD className="max-w-xs text-xs text-muted-foreground">{t.rule ?? 'None beyond the routine’s tool list'}</TD></TR>)}</TBody>
-                  </Table>
+                  <DataTable label={`${d.name} tools`} data={tools} columns={[
+                    { key: 'name', header: 'Tool', render: (_, t) => <code className="font-mono text-[11.5px]">{t.name}</code> },
+                    { key: 'mode', header: 'Access', render: (_, t) => <ModeBadge mode={t.mode} /> },
+                    { key: 'does', header: 'What it does', className: 'text-xs' },
+                    { key: 'min', header: 'Needs level', render: (_, t) => <AutonomyBadge level={t.min} /> },
+                    { key: 'rule', header: 'Rule the server enforces', className: 'max-w-xs text-xs text-muted-foreground', render: (_, t) => t.rule ?? 'None beyond the routine’s tool list' },
+                  ]} />
                   <div className="flex flex-wrap items-start gap-2 border-t border-border bg-subtle px-3.5 py-2 text-[12px]"><Ban className="mt-0.5 size-3.5 shrink-0 text-danger" /><span className="min-w-0 flex-1"><b className="font-medium">An AI can never:</b> <span className="text-muted-foreground">{d.never}</span></span><Button variant="ghost" size="xs" onClick={() => nav(d.page)}>Open this data<ArrowRight /></Button></div>
                 </div>
               )}
@@ -253,8 +257,8 @@ function RoutineSetup() {
           </div>
         </CardHeader>
         {routines.length === 0 ? <div className="p-3.5"><Empty title="No routines adopted">Adopt routine templates, then assign each one to a client that can run scheduled work.</Empty></div> : (
-        <Table><THead><TR><TH>On</TH><TH>Routine</TH><TH>Role</TH><TH>Runs in</TH><TH>Schedule</TH><TH>Status</TH><TH>Last run</TH><TH /></TR></THead>
-          <TBody>{routines.map((r) => {
+        <DataTable label="Routines" data={routines} columns={(() => {
+          const info = (r: typeof routines[number]) => {
             const c = routineClient[r.id], isSet = routineSetup[r.id]
             const account = clientAccounts.find((a) => a.id === r.accountId)
             const off = (c && !clientAccess[c]?.connected) || account?.connected === false
@@ -264,20 +268,20 @@ function RoutineSetup() {
             const liveState = live ? RUN_STATE[live.state ?? 'working'] : null
             const outcome = r.lastOutcome ? OUTCOME[r.lastOutcome] : null
             const overdue = r.enabled && r.nextDueAt && new Date(r.nextDueAt).getTime() <= now
-            return (
-              <TR key={r.id}>
-                <TD><Switch checked={r.enabled} onCheckedChange={(v) => { updateRoutine(r.id, { enabled: v }); toast(`${r.name} ${v ? 'resumed' : 'paused'}. start_run now answers ${v ? 'go' : 'stop'}.`, 'info') }} aria-label={`Enable ${r.name}`} /></TD>
-                <TD className="font-medium">{r.name}<div className="text-[11px] font-normal text-muted-foreground">{ROUTINE_SPEC[r.id]?.tools.length ?? 2} tools · {r.scope}</div></TD>
-                <TD><AgentChip id={r.agentId} className="text-xs" /></TD>
-                <TD><Select ariaLabel={`AI client for ${r.name}`} className="h-7 w-44 text-xs" value={r.accountId ?? c ?? ''} onChange={(v) => setClient(r.id, v)} options={options} /></TD>
-                <TD className="text-xs">{manual ? 'On demand' : describeCadence(cadence)}{!manual && r.enabled && <div className={cn('text-[11px]', overdue ? 'text-warning' : 'text-muted-foreground')}>{r.nextDueAt ? `${overdue ? 'Due since' : 'Next'} ${fmtWhen(r.nextDueAt)}` : cadence.kind === 'manual' ? '' : 'Next due set at the next check-in'}</div>}</TD>
-                <TD>{!c ? <Badge variant="warning">Unassigned: will not run</Badge> : off ? <Badge variant="danger">Disconnected</Badge> : !r.enabled ? <Badge variant="default">Paused</Badge> : liveState ? <div><Badge variant={liveState.variant}>{liveState.label}</Badge>{(live?.blockedOn || live?.currentStep) && <div className="mt-0.5 max-w-52 truncate text-[11px] text-muted-foreground" title={live.blockedOn ?? live.currentStep}>{live.blockedOn ?? live.currentStep}</div>}</div> : manual ? <Badge variant="info">On demand</Badge> : overdue ? <Badge variant="warning">Due</Badge> : <Badge variant="success">Scheduled</Badge>}</TD>
-                <TD className="text-xs text-muted-foreground">{fmtWhen(r.lastRun)}{outcome && <div className="mt-0.5"><Badge variant={outcome.variant}>{outcome.label}</Badge></div>}</TD>
-                <TD className="text-right"><Button variant="ghost" size="xs" disabled={!c} onClick={() => setSelId(r.id)}>{isSet ? 'View setup' : 'Details'}<ArrowRight /></Button></TD>
-              </TR>
-            )
-          })}</TBody>
-        </Table>)}
+            return { c, isSet, off, manual, cadence, live, liveState, outcome, overdue }
+          }
+          const cols: DataColumn<typeof routines[number]>[] = [
+            { key: 'enabled', header: 'On', render: (_, r) => <Switch checked={r.enabled} onCheckedChange={(v) => { updateRoutine(r.id, { enabled: v }); toast(`${r.name} ${v ? 'resumed' : 'paused'}. start_run now answers ${v ? 'go' : 'stop'}.`, 'info') }} aria-label={`Enable ${r.name}`} /> },
+            { key: 'name', header: 'Routine', className: 'font-medium', render: (_, r) => <>{r.name}<div className="text-[11px] font-normal text-muted-foreground">{ROUTINE_SPEC[r.id]?.tools.length ?? 2} tools · {r.scope}</div></> },
+            { key: 'agentId', header: 'Role', render: (_, r) => <AgentChip id={r.agentId} className="text-xs" /> },
+            { key: 'accountId', header: 'Runs in', render: (_, r) => <Select ariaLabel={`AI client for ${r.name}`} className="h-7 w-44 text-xs" value={r.accountId ?? routineClient[r.id] ?? ''} onChange={(v) => setClient(r.id, v)} options={options} /> },
+            { key: 'schedule', header: 'Schedule', className: 'text-xs', render: (_, r) => { const { manual, cadence, overdue } = info(r); return <>{manual ? 'On demand' : describeCadence(cadence)}{!manual && r.enabled && <div className={cn('text-[11px]', overdue ? 'text-warning' : 'text-muted-foreground')}>{r.nextDueAt ? `${overdue ? 'Due since' : 'Next'} ${fmtWhen(r.nextDueAt)}` : cadence.kind === 'manual' ? '' : 'Next due set at the next check-in'}</div>}</> } },
+            { key: 'status', header: 'Status', render: (_, r) => { const { c, off, manual, live, liveState, overdue } = info(r); return !c ? <Badge variant="warning">Unassigned: will not run</Badge> : off ? <Badge variant="danger">Disconnected</Badge> : !r.enabled ? <Badge variant="default">Paused</Badge> : liveState ? <div><Badge variant={liveState.variant}>{liveState.label}</Badge>{(live?.blockedOn || live?.currentStep) && <div className="mt-0.5 max-w-52 truncate text-[11px] text-muted-foreground" title={live.blockedOn ?? live.currentStep}>{live.blockedOn ?? live.currentStep}</div>}</div> : manual ? <Badge variant="info">On demand</Badge> : overdue ? <Badge variant="warning">Due</Badge> : <Badge variant="success">Scheduled</Badge> } },
+            { key: 'lastRun', header: 'Last run', className: 'text-xs text-muted-foreground', render: (_, r) => { const { outcome } = info(r); return <>{fmtWhen(r.lastRun)}{outcome && <div className="mt-0.5"><Badge variant={outcome.variant}>{outcome.label}</Badge></div>}</> } },
+            { key: 'actions', header: '', className: 'text-right', render: (_, r) => { const { c, isSet } = info(r); return <Button variant="ghost" size="xs" disabled={!c} onClick={() => setSelId(r.id)}>{isSet ? 'View setup' : 'Details'}<ArrowRight /></Button> } },
+          ]
+          return cols
+        })()} />)}
       </Card>
       <p className="text-[11.5px] text-muted-foreground">A routine runs in its assigned account: that AI sees it in check_in when it is due. Use accounts marked On demand from a chat or session in that client.</p>
 
@@ -413,14 +417,16 @@ function ClientsAndCost() {
       </div>
       <div className="grid gap-4 lg:grid-cols-2">
         <Card><CardHeader><CardTitle>What AI costs in this setup</CardTitle>{demo && <BasisBadge basis="sample" />}</CardHeader>
-          <Table><THead><TR><TH>Line</TH><TH>How it is billed</TH><TH className="text-right">Monthly</TH></TR></THead>
-            <TBody>
-              <TR><TD className="font-medium">Agent and routine work</TD><TD className="text-xs text-muted-foreground">Inside your AI plans. No per-token bill</TD><TD className="num text-right font-mono">$0</TD></TR>
-              {AI_CLIENTS.filter((c) => demo || c.fee !== null || clients.find((x) => x.id === c.id)?.lastSeenAt).map((c) => <TR key={c.id}><TD className="font-medium">{c.name} plan</TD><TD className="text-xs text-muted-foreground">{c.fee === null || c.fee === undefined ? 'Flat fee. Not entered' : 'Flat fee'}</TD><TD className="num text-right font-mono">{usd(c.fee)}</TD></TR>)}
-              <TR><TD className="font-medium">Product AI APIs</TD><TD className="text-xs text-muted-foreground">{withCosts.length ? `Still metered. Recorded for ${withCosts.length} of ${businesses.length} businesses` : 'Still metered. Not recorded yet'}</TD><TD className="num text-right font-mono">{usd(apis)}</TD></TR>
-              <TR><TD className="font-semibold">Known total</TD><TD /><TD className="num text-right font-mono font-semibold">{usd(total)}</TD></TR>
-            </TBody>
-          </Table>
+          <DataTable label="AI costs" data={[
+            { id: 'agents', line: 'Agent and routine work', billed: 'Inside your AI plans. No per-token bill', monthly: '$0' },
+            ...AI_CLIENTS.filter((c) => demo || c.fee !== null || clients.find((x) => x.id === c.id)?.lastSeenAt).map((c) => ({ id: c.id, line: `${c.name} plan`, billed: c.fee === null || c.fee === undefined ? 'Flat fee. Not entered' : 'Flat fee', monthly: usd(c.fee) })),
+            { id: 'apis', line: 'Product AI APIs', billed: withCosts.length ? `Still metered. Recorded for ${withCosts.length} of ${businesses.length} businesses` : 'Still metered. Not recorded yet', monthly: usd(apis) },
+            { id: 'total', line: 'Known total', billed: '', monthly: usd(total), total: true },
+          ]} rowClassName={(r) => r.total ? 'font-semibold' : ''} columns={[
+            { key: 'line', header: 'Line', render: (_, r) => <span className={r.total ? 'font-semibold' : 'font-medium'}>{r.line}</span> },
+            { key: 'billed', header: 'How it is billed', className: 'text-xs text-muted-foreground' },
+            { key: 'monthly', header: 'Monthly', className: 'num text-right font-mono' },
+          ]} />
         </Card>
         <Card><CardHeader><CardTitle>What a subscription cannot cover</CardTitle></CardHeader>
           <CardContent className="space-y-2 text-[12.5px] leading-snug">
@@ -458,10 +464,13 @@ function RunsAndCalls() {
       </Card>
       <Card><CardHeader><CardTitle>Tool calls</CardTitle><span className="text-[11.5px] text-muted-foreground">Every call, allowed or refused. Append-only.</span></CardHeader>
         {calls.length === 0 ? <div className="p-3.5"><Empty title="No tool calls yet">The audit log records every Factory MCP call here, including refusals.</Empty></div> : (
-          <div className="max-h-[560px] overflow-y-auto"><Table><THead><TR><TH>Time</TH><TH>Client</TH><TH>Tool</TH><TH>Routine</TH><TH>Outcome</TH></TR></THead>
-            <TBody>{calls.map((a) => (
-              <TR key={a.seq}><TD className="num whitespace-nowrap font-mono text-[11px]">{a.time}</TD><TD>{isClient(a.actor) ? <ClientBadge id={a.actor} /> : <span className="text-xs">{a.actor}</span>}{a.accountId && <div className="mt-1 text-xs">{accountName(a.accountId)}</div>}</TD><TD className="font-mono text-[11.5px]">{a.tool}</TD><TD className="text-xs text-muted-foreground">{routineName(a.routineId)}</TD>
-                <TD><div className="flex flex-col gap-0.5"><Badge className="w-fit" variant={a.outcome === 'refused' ? 'danger' : 'success'}>{a.outcome}</Badge>{a.reason && <span className="max-w-xs text-[11px] leading-snug text-muted-foreground">{a.reason}</span>}</div></TD></TR>))}</TBody></Table></div>)}
+          <div className="max-h-[560px] overflow-y-auto"><DataTable label="Tool calls" data={calls} columns={[
+            { key: 'time', header: 'Time', className: 'num whitespace-nowrap font-mono text-[11px]' },
+            { key: 'actor', header: 'Client', render: (_, a) => <>{isClient(a.actor) ? <ClientBadge id={a.actor} /> : <span className="text-xs">{a.actor}</span>}{a.accountId && <div className="mt-1 text-xs">{accountName(a.accountId)}</div>}</> },
+            { key: 'tool', header: 'Tool', className: 'font-mono text-[11.5px]' },
+            { key: 'routineId', header: 'Routine', className: 'text-xs text-muted-foreground', render: (_, a) => routineName(a.routineId) },
+            { key: 'outcome', header: 'Outcome', render: (_, a) => <div className="flex flex-col gap-0.5"><Badge className="w-fit" variant={a.outcome === 'refused' ? 'danger' : 'success'}>{a.outcome}</Badge>{a.reason && <span className="max-w-xs text-[11px] leading-snug text-muted-foreground">{a.reason}</span>}</div> },
+          ]} /></div>)}
       </Card>
     </div>
   )

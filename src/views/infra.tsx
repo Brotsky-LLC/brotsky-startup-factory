@@ -16,7 +16,7 @@ import { Field, Input, Textarea } from '@/components/kit/input'
 import { Select } from '@/components/kit/select'
 import { Switch } from '@/components/kit/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/kit/tabs'
-import { Table, TBody, TD, TH, THead, TR } from '@/components/kit/table'
+import { DataTable } from '@/components/kit/data-table'
 import { AUTONOMY, KIND_LABEL, type Autonomy, type EntityKind } from '@/data/core'
 import { PortfolioOverview } from '@/components/integrations/PortfolioOverview'
 import type { IntegrationsOverview } from '@/server/integrations/types'
@@ -267,10 +267,23 @@ function PlaybookWorkspace() {
                     <section className="space-y-3"><div><h3 className="label-caps mb-1.5">Success criteria</h3><ul className="space-y-1 text-[12.5px]">{pb.success.map((s) => <li key={s} className="flex gap-2"><Check className="mt-0.5 size-3.5 shrink-0 text-success" />{s}</li>)}</ul></div>
                       <Field label="Failure handling" htmlFor="pb-fail"><Textarea id="pb-fail" className="min-h-12" value={pb.failure} onChange={(e) => updatePlaybook(pb.id, { failure: e.target.value })} /></Field>
                       <Field label="Retry policy" htmlFor="pb-retry"><Input id="pb-retry" value={pb.retry} onChange={(e) => updatePlaybook(pb.id, { retry: e.target.value })} /></Field></section>
-                    <section className="md:col-span-2"><h3 className="label-caps mb-1.5">Tasks, agents and tools</h3><div className="overflow-hidden rounded-md border border-border"><Table><THead><TR><TH>Task</TH><TH>Agent</TH><TH>Tool</TH><TH>Runs after</TH><TH className="text-right">Cost</TH><TH>Checkpoint</TH></TR></THead><TBody>{pb.steps.map((t) => <TR key={t.id}><TD className="font-medium">{t.name}</TD><TD><AgentChip id={t.agentId} /></TD><TD className="text-muted-foreground">{t.tool ?? 'Startup Factory'}</TD><TD className="text-xs text-muted-foreground">{t.deps.length ? t.deps.map((d) => pb.steps.find((x) => x.id === d)?.name).join(', ') : 'Starts immediately'}</TD><TD className="num text-right font-mono">${t.cost.toFixed(2)}</TD><TD>{t.approval ? <Badge variant="warning">{t.approval}</Badge> : <span className="text-muted-foreground">None</span>}</TD></TR>)}</TBody></Table></div></section>
+                    <section className="md:col-span-2"><h3 className="label-caps mb-1.5">Tasks, agents and tools</h3><div className="overflow-hidden rounded-md border border-border"><DataTable label="Playbook tasks" data={pb.steps} columns={[
+                      { key: 'name', header: 'Task', className: 'font-medium' },
+                      { key: 'agentId', header: 'Agent', render: (_, t) => <AgentChip id={t.agentId} /> },
+                      { key: 'tool', header: 'Tool', className: 'text-muted-foreground', render: (_, t) => t.tool ?? 'Startup Factory' },
+                      { key: 'deps', header: 'Runs after', className: 'text-xs text-muted-foreground', render: (_, t) => t.deps.length ? t.deps.map((d) => pb.steps.find((x) => x.id === d)?.name).join(', ') : 'Starts immediately' },
+                      { key: 'cost', header: 'Cost', className: 'num text-right font-mono', render: (_, t) => `$${t.cost.toFixed(2)}` },
+                      { key: 'approval', header: 'Checkpoint', render: (_, t) => t.approval ? <Badge variant="warning">{t.approval}</Badge> : <span className="text-muted-foreground">None</span> },
+                    ]} /></div></section>
                   </div>
                 </TabsContent>
-                <TabsContent value="history">{pb.runs.length === 0 ? <Empty title="No runs yet">Execute this playbook against a business to create its first run.</Empty> : <div className="overflow-hidden rounded-md border border-border"><Table><THead><TR><TH>When</TH><TH>Business</TH><TH>Result</TH><TH className="text-right">Cost</TH><TH>Note</TH></TR></THead><TBody>{pb.runs.map((r, i) => <TR key={i}><TD className="text-xs">{r.when}</TD><TD>{r.biz}</TD><TD><Badge variant={r.result === 'Succeeded' ? 'success' : r.result === 'Failed' ? 'danger' : 'warning'}>{r.result}</Badge></TD><TD className="num text-right font-mono">${r.cost.toFixed(2)}</TD><TD className="text-xs text-muted-foreground">{r.note}</TD></TR>)}</TBody></Table></div>}</TabsContent>
+                <TabsContent value="history">{pb.runs.length === 0 ? <Empty title="No runs yet">Execute this playbook against a business to create its first run.</Empty> : <div className="overflow-hidden rounded-md border border-border"><DataTable label="Playbook runs" data={pb.runs} columns={[
+                  { key: 'when', header: 'When', className: 'text-xs' },
+                  { key: 'biz', header: 'Business' },
+                  { key: 'result', header: 'Result', render: (_, r) => <Badge variant={r.result === 'Succeeded' ? 'success' : r.result === 'Failed' ? 'danger' : 'warning'}>{r.result}</Badge> },
+                  { key: 'cost', header: 'Cost', className: 'num text-right font-mono', render: (_, r) => `$${r.cost.toFixed(2)}` },
+                  { key: 'note', header: 'Note', className: 'text-xs text-muted-foreground' },
+                ]} /></div>}</TabsContent>
                 <TabsContent value="lessons">{pb.lessons.length === 0 ? <Empty title="No lessons recorded yet">After each run, the Operations Manager agent records what happened and proposes changes here.</Empty> : <div className="space-y-2.5">{pb.lessons.map((l, i) => <div key={i} className="rounded-md border border-border p-3 text-[12.5px]"><div className="flex gap-2"><Sparkles className="mt-0.5 size-3.5 shrink-0 text-primary" /><div><p><b>Observed.</b> {l.text}</p><p className="mt-1"><b>Proposed for the next version.</b> {l.proposed}</p></div></div><div className="mt-2 flex gap-2 pl-5"><Button size="xs" onClick={() => { updatePlaybook(pb.id, { lessons: pb.lessons.filter((_, j) => j !== i) }); bump() }}><Wand2 />Apply and save new version</Button><Button variant="ghost" size="xs" onClick={() => updatePlaybook(pb.id, { lessons: pb.lessons.filter((_, j) => j !== i) })}>Dismiss</Button></div></div>)}</div>}</TabsContent>
               </Tabs>
             </CardContent>

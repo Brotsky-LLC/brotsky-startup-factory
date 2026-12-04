@@ -1,6 +1,7 @@
 /* Ported from prototype/src/index.css (the spec), plus the coss ui token bridge. */
 @import "tailwindcss";
 @import "tw-animate-css";
+@source "../../node_modules/@brotskyllc/react-data-table/src";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
