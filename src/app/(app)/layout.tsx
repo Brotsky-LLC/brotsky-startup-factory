@@ -1,6 +1,7 @@
 import { redirect } from 'next/navigation'
 import { connection } from 'next/server'
 import { AppShell } from '@/components/AppShell'
+import { PromptThisSpot } from '@/components/PromptThisSpot'
 import { StoreProvider } from '@/components/StoreProvider'
 import { loadShellProps } from '@/server/shell-props'
 import { requireFounderPage } from '@/server/session'
@@ -13,7 +14,9 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   if (snapshot.settings.mode === 'live' && !snapshot.settings.onboardedAt) redirect('/onboarding')
   return (
     <StoreProvider snapshot={snapshot} prefs={prefs} mcpUrl={mcpUrl} publicMcpUrl={publicMcpUrl} auth={auth}>
-      <AppShell>{children}</AppShell>
+      <PromptThisSpot>
+        <AppShell>{children}</AppShell>
+      </PromptThisSpot>
     </StoreProvider>
   )
 }

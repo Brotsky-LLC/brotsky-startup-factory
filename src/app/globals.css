@@ -1,6 +1,8 @@
 /* Ported from prototype/src/index.css (the spec), plus the coss ui token bridge. */
 @import "tailwindcss";
 @import "tw-animate-css";
+/* Prompt this spot's Tailwind classes (path is relative to this file). */
+@source "../../node_modules/@brotskyllc/prompt-this-spot/src";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
