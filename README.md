@@ -111,9 +111,20 @@ The app shows the exact, current instructions per client, with sources, in onboa
 
 **Public URL for local development.** `npm run tunnel` runs `ngrok http ${APP_PORT:-3000}`. While it runs, the connect instructions use the public URL. Note that ngrok's local inspector (`http://127.0.0.1:4040`) records full request URLs, including any token URL.
 
+### Routines: one hourly task per AI
+
+Routines live in the factory. Each AI client gets one scheduled task that runs every hour with the same runner prompt (copy it from **AI Control → Routine setup**):
+
+1. `check_in` lists the AI's own open runs, the routines due now with their last runs, and what comes next. No run id needed.
+2. `start_run` claims a due routine. Only one run per routine can be open, so two AIs never run the same routine at once.
+3. `set_run_status` reports `working` (with the current step), `blocked` (with what is missing and who can unblock it) or `waiting_approval`. A blocked run notifies the founder.
+4. `finish_run` closes the run with an outcome (`done`, `skipped`, `failed`, `partial`) and a note for the next run. The factory computes the next due time from the routine's schedule text in the company time zone (`src/lib/cadence.ts`).
+
+A claim lasts the routine's `max_minutes` (45 by default) and every status update or allowed tool call renews it. A run with no activity past its claim is marked abandoned and the routine is due again. Failed or partial runs are retried within the hour, up to twice in a row. Routines still set up as their own scheduled tasks keep working.
+
 ### What the MCP enforces
 
-- `start_run` returns `stop` or `go`. A `go` comes with a run id and the exact tools that run may use. Every other tool call needs that run id.
+- `start_run` returns `stop` or `go`. A `go` comes with a run id and the exact tools that run may use. Every other tool call except `check_in` needs that run id.
 - Calls are refused when the run is closed or belongs to another client, the tool is not on the routine's list, the autonomy level is too low, the client is read-only, or emergency stop is on.
 - Revenue, customers and paid conversions are never writable. Stage moves pass the same gate as the UI. Costs are labeled `actual` or `estimate`.
 - There is no approve tool. Requests land in the Approval Center for the founder.
