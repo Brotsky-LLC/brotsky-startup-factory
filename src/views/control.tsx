@@ -19,6 +19,19 @@ import { canSchedule } from '@/data/clients'
 import { Code, ConnectInstructions, OtherName, SupportFacts } from '@/components/connect'
 import * as Act from '@/app/actions'
 import { useStore } from '@/store'
+import { describeCadence, parseSchedule } from '@/lib/cadence'
+import { buildRunnerPrompt } from '@/lib/routine-prompt'
+
+/** How an open run reads in the factory, from the status the AI last reported. */
+const RUN_STATE: Record<string, { label: string; variant: 'info' | 'warning' | 'danger' | 'default' }> = {
+  claimed: { label: 'Claimed', variant: 'info' },
+  working: { label: 'Working', variant: 'info' },
+  blocked: { label: 'Blocked', variant: 'danger' },
+  waiting_approval: { label: 'Waiting on approval', variant: 'warning' },
+}
+const OUTCOME: Record<string, { label: string; variant: 'success' | 'default' | 'danger' | 'warning' }> = {
+  done: { label: 'Done', variant: 'success' }, skipped: { label: 'Skipped', variant: 'default' }, failed: { label: 'Failed', variant: 'danger' }, partial: { label: 'Partial', variant: 'warning' },
+}
 
 const MODE: Record<ToolMode | 'check', { label: string; variant: 'default' | 'info' | 'primary' | 'warning' | 'outline'; icon: React.ComponentType<{ className?: string }> }> = {
   read: { label: 'Read', variant: 'info', icon: Eye },
@@ -187,7 +200,7 @@ function DataAccess() {
 
 
 function RoutineSetup() {
-  const { businesses, entities, routines, routineClient, routineSetup, updateRoutine, toast, clientAccess, clients, clientAccounts, settings, _router, call } = useStore()
+  const { businesses, entities, routines, routineRuns, routineClient, routineSetup, updateRoutine, toast, clientAccess, clients, clientAccounts, settings, _router, call } = useStore()
   const fmtWhen = (v: string | null) => (!v ? 'Never' : v.includes('T') ? new Date(v).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: settings.timeZone || 'UTC' }) : v)
   const [selId, setSelId] = React.useState<string | null>(null)
   const [addingReviews, startAddingReviews] = React.useTransition()
@@ -197,7 +210,11 @@ function RoutineSetup() {
     useStore.getState().setRoutineClient(id, account?.clientId ?? ((value || null) as ClientId | null), account?.id)
   }
   const mark = (id: string, v: boolean) => useStore.getState().setRoutineSetup(id, v)
-  const ready = routines.filter((r) => routineSetup[r.id]).length
+  // Read once per mount: "due" is coarse (runners check in hourly), and the page refreshes on every change.
+  const [now] = React.useState(() => Date.now())
+  const openRun = (id: string) => routineRuns.find((x) => x.routineId === id && x.status === 'running')
+  const dueNow = routines.filter((r) => r.enabled && r.nextDueAt && new Date(r.nextDueAt).getTime() <= now && !openRun(r.id)).length
+  const runnerPrompt = buildRunnerPrompt(settings.companyName)
   const selClient = sel ? routineClient[sel.id] : null
   const client = selClient ? AI_CLIENTS.find((c) => c.id === selClient) ?? null : null
   const selAccount = clientAccounts.find((a) => a.id === sel?.accountId)
@@ -212,45 +229,57 @@ function RoutineSetup() {
   const hasPortfolio = businesses.some((b) => b.kind === 'owned' || b.kind === 'internal') || entities.some((e) => e.kind === 'external')
   return (
     <div className="space-y-3">
-      <div className="grid gap-3 md:grid-cols-3">
-        {[
-          ['1', 'Connect once', 'Create a token for the client under Clients and tokens, then add the Factory MCP to that client with it.'],
-          ['2', 'Create the scheduled work', 'In that client, create a scheduled task or automation with the schedule shown here.'],
-          ['3', 'Paste the instructions', 'The factory writes the prompt. It starts with start_run and ends with finish_run so every run is tracked.'],
-        ].map(([n, t, d]) => <div key={n} className="rounded-lg border border-border bg-card p-3"><div className="flex items-center gap-2"><span className="num inline-flex size-5 items-center justify-center rounded-full bg-foreground font-mono text-[10px] text-background">{n}</span><span className="text-[12.5px] font-semibold">{t}</span></div><p className="mt-1.5 text-[12px] leading-snug text-muted-foreground">{d}</p></div>)}
-      </div>
+      <Card>
+        <CardHeader><CardTitle>One hourly task per AI</CardTitle><span className="text-[11.5px] text-muted-foreground">Set up each AI once. The factory decides which routines are due.</span></CardHeader>
+        <CardContent className="space-y-3">
+          <div className="grid gap-3 md:grid-cols-3">
+            {[
+              ['1', 'Connect once', 'Create a token for the AI under Clients and tokens, then add the Factory MCP to that AI with it.'],
+              ['2', 'Create one scheduled task', 'In that AI, create a single scheduled task that runs every hour.'],
+              ['3', 'Paste the runner prompt', 'It is the same for every AI. The token tells the factory who is calling; new routines need no change there.'],
+            ].map(([n, t, d]) => <div key={n} className="rounded-lg border border-border bg-card p-3"><div className="flex items-center gap-2"><span className="num inline-flex size-5 items-center justify-center rounded-full bg-foreground font-mono text-[10px] text-background">{n}</span><span className="text-[12.5px] font-semibold">{t}</span></div><p className="mt-1.5 text-[12px] leading-snug text-muted-foreground">{d}</p></div>)}
+          </div>
+          <Code text={runnerPrompt} label="Copy runner prompt" />
+          <p className="text-[11.5px] text-muted-foreground">Each hour the AI calls check_in, claims due routines with start_run, reports working or blocked with set_run_status and closes each run with finish_run. Two AIs never run the same routine at once. Routines already set up as their own scheduled tasks keep working.</p>
+        </CardContent>
+      </Card>
       <Card>
         <CardHeader>
           <CardTitle>Routines and where they run</CardTitle>
-          <span className="text-[11.5px] text-muted-foreground"><span className="num font-mono text-foreground">{ready}</span> of {routines.length} marked as set up</span>
+          <span className="text-[11.5px] text-muted-foreground"><span className="num font-mono text-foreground">{dueNow}</span> due now</span>
           <div className="flex flex-wrap gap-2">
             {hasPortfolio && <Button size="xs" variant="outline" disabled={addingReviews} onClick={() => startAddingReviews(async () => { await call(Act.addPortfolioReviewsAction()) })}>Add weekly business reviews</Button>}
             <Button size="xs" variant="outline" onClick={() => _router.push('/onboarding?step=5')}>Add from templates</Button>
           </div>
         </CardHeader>
         {routines.length === 0 ? <div className="p-3.5"><Empty title="No routines adopted">Adopt routine templates, then assign each one to a client that can run scheduled work.</Empty></div> : (
-        <Table><THead><TR><TH>On</TH><TH>Routine</TH><TH>Role</TH><TH>Runs in</TH><TH>Trigger</TH><TH>Status</TH><TH>Last run</TH><TH /></TR></THead>
+        <Table><THead><TR><TH>On</TH><TH>Routine</TH><TH>Role</TH><TH>Runs in</TH><TH>Schedule</TH><TH>Status</TH><TH>Last run</TH><TH /></TR></THead>
           <TBody>{routines.map((r) => {
             const c = routineClient[r.id], isSet = routineSetup[r.id]
             const account = clientAccounts.find((a) => a.id === r.accountId)
             const off = (c && !clientAccess[c]?.connected) || account?.connected === false
             const manual = c && !canSchedule(c)
+            const cadence = parseSchedule(r.schedule)
+            const live = openRun(r.id)
+            const liveState = live ? RUN_STATE[live.state ?? 'working'] : null
+            const outcome = r.lastOutcome ? OUTCOME[r.lastOutcome] : null
+            const overdue = r.enabled && r.nextDueAt && new Date(r.nextDueAt).getTime() <= now
             return (
               <TR key={r.id}>
                 <TD><Switch checked={r.enabled} onCheckedChange={(v) => { updateRoutine(r.id, { enabled: v }); toast(`${r.name} ${v ? 'resumed' : 'paused'}. start_run now answers ${v ? 'go' : 'stop'}.`, 'info') }} aria-label={`Enable ${r.name}`} /></TD>
                 <TD className="font-medium">{r.name}<div className="text-[11px] font-normal text-muted-foreground">{ROUTINE_SPEC[r.id]?.tools.length ?? 2} tools · {r.scope}</div></TD>
                 <TD><AgentChip id={r.agentId} className="text-xs" /></TD>
                 <TD><Select ariaLabel={`AI client for ${r.name}`} className="h-7 w-44 text-xs" value={r.accountId ?? c ?? ''} onChange={(v) => setClient(r.id, v)} options={options} /></TD>
-                <TD className="text-xs">{manual ? 'On demand' : ROUTINE_SPEC[r.id]?.when ?? r.schedule}</TD>
-                <TD>{!c ? <Badge variant="warning">Unassigned: will not run</Badge> : off ? <Badge variant="danger">Disconnected</Badge> : !r.enabled ? <Badge variant="default">Paused</Badge> : manual ? <Badge variant="info">On demand</Badge> : !isSet ? <Badge variant="warning">Not set up</Badge> : <Badge variant="success">Running</Badge>}</TD>
-                <TD className="text-xs text-muted-foreground">{fmtWhen(r.lastRun)}</TD>
-                <TD className="text-right"><Button variant={isSet ? 'ghost' : 'outline'} size="xs" disabled={!c} onClick={() => setSelId(r.id)}>{isSet ? 'View setup' : 'Set up'}<ArrowRight /></Button></TD>
+                <TD className="text-xs">{manual ? 'On demand' : describeCadence(cadence)}{!manual && r.enabled && <div className={cn('text-[11px]', overdue ? 'text-warning' : 'text-muted-foreground')}>{r.nextDueAt ? `${overdue ? 'Due since' : 'Next'} ${fmtWhen(r.nextDueAt)}` : cadence.kind === 'manual' ? '' : 'Next due set at the next check-in'}</div>}</TD>
+                <TD>{!c ? <Badge variant="warning">Unassigned: will not run</Badge> : off ? <Badge variant="danger">Disconnected</Badge> : !r.enabled ? <Badge variant="default">Paused</Badge> : liveState ? <div><Badge variant={liveState.variant}>{liveState.label}</Badge>{(live?.blockedOn || live?.currentStep) && <div className="mt-0.5 max-w-52 truncate text-[11px] text-muted-foreground" title={live.blockedOn ?? live.currentStep}>{live.blockedOn ?? live.currentStep}</div>}</div> : manual ? <Badge variant="info">On demand</Badge> : overdue ? <Badge variant="warning">Due</Badge> : <Badge variant="success">Scheduled</Badge>}</TD>
+                <TD className="text-xs text-muted-foreground">{fmtWhen(r.lastRun)}{outcome && <div className="mt-0.5"><Badge variant={outcome.variant}>{outcome.label}</Badge></div>}</TD>
+                <TD className="text-right"><Button variant="ghost" size="xs" disabled={!c} onClick={() => setSelId(r.id)}>{isSet ? 'View setup' : 'Details'}<ArrowRight /></Button></TD>
               </TR>
             )
           })}</TBody>
         </Table>)}
       </Card>
-      <p className="text-[11.5px] text-muted-foreground">The factory tracks a run when its assigned account calls start_run. Use accounts marked On demand from a chat or session in that client.</p>
+      <p className="text-[11.5px] text-muted-foreground">A routine runs in its assigned account: that AI sees it in check_in when it is due. Use accounts marked On demand from a chat or session in that client.</p>
 
       <Dialog open={!!sel} onOpenChange={(o) => !o && setSelId(null)}>
         {sel && client && spec && (
@@ -416,12 +445,14 @@ function RunsAndCalls() {
   const accountName = (id?: string) => id ? clientAccounts.find((a) => a.id === id)?.name : undefined
   return (
     <div className="grid gap-4 xl:grid-cols-[1fr_1.3fr]">
-      <Card><CardHeader><CardTitle>Routine runs</CardTitle><span className="text-[11.5px] text-muted-foreground">Opened by start_run, newest first</span></CardHeader>
+      <Card><CardHeader><CardTitle>Routine runs</CardTitle><span className="text-[11.5px] text-muted-foreground">Claimed with start_run, newest first, with the status each AI reports</span></CardHeader>
         {routineRuns.length === 0 ? <div className="p-3.5"><Empty title="No runs yet">When an AI client calls start_run at {mcpUrl()}, its run appears here with every step it logged.</Empty></div> : (
           <div className="max-h-[560px] overflow-y-auto">{routineRuns.map((r) => (
             <div key={r.id} className="border-b border-border px-3.5 py-2.5 last:border-0">
-              <div className="flex flex-wrap items-center gap-2 text-[12.5px]">{isClient(r.clientId) ? <ClientBadge id={r.clientId} /> : <span className="text-xs">{r.clientId}</span>}{r.accountId && <span>{accountName(r.accountId)}</span>}<span className="font-medium">{routineName(r.routineId)}</span><Badge variant={r.status === 'finished' ? 'success' : r.status === 'stopped' ? 'danger' : 'info'}>{r.status}</Badge><span className="font-mono text-[11px] text-muted-foreground">{r.id} · L{r.autonomy}</span><span className="ml-auto font-mono text-[11px] text-muted-foreground">{new Date(r.startedAt).toLocaleString()}</span></div>
+              <div className="flex flex-wrap items-center gap-2 text-[12.5px]">{isClient(r.clientId) ? <ClientBadge id={r.clientId} /> : <span className="text-xs">{r.clientId}</span>}{r.accountId && <span>{accountName(r.accountId)}</span>}<span className="font-medium">{routineName(r.routineId)}</span>{r.status === 'running' ? <Badge variant={RUN_STATE[r.state ?? 'working'].variant}>{RUN_STATE[r.state ?? 'working'].label}</Badge> : r.outcome && OUTCOME[r.outcome] ? <Badge variant={OUTCOME[r.outcome].variant}>{OUTCOME[r.outcome].label}</Badge> : <Badge variant={r.status === 'finished' ? 'success' : 'danger'}>{r.status}</Badge>}{r.status === 'abandoned' && <Badge variant="danger">Abandoned</Badge>}<span className="font-mono text-[11px] text-muted-foreground">{r.id} · L{r.autonomy}</span><span className="ml-auto font-mono text-[11px] text-muted-foreground">{new Date(r.startedAt).toLocaleString()}</span></div>
+              {r.status === 'running' && (r.blockedOn || r.currentStep) && <p className={cn('mt-1 text-[12px] leading-snug', r.state === 'blocked' && 'text-danger')}>{r.state === 'blocked' ? `Blocked: ${r.blockedOn}${r.needs ? ` · needs ${r.needs.replace('_', ' ')}` : ''}` : r.currentStep}{r.progress != null && ` · ${r.progress}%`}{r.statusAt && <span className="text-muted-foreground"> · updated {new Date(r.statusAt).toLocaleTimeString()}</span>}</p>}
               {r.summary && <p className="mt-1 text-[12px] leading-snug">{r.summary}</p>}
+              {r.nextNote && <p className="mt-1 text-[11.5px] leading-snug text-muted-foreground">Note for next run: {r.nextNote}</p>}
               <ul className="mt-1.5 space-y-0.5">{r.steps.map((st, i) => <li key={i} className={cn('flex gap-2 font-mono text-[11px]', st.kind === 'refused' ? 'text-danger' : 'text-muted-foreground')}>{st.kind === 'refused' ? <Ban className="mt-0.5 size-3 shrink-0" /> : <Check className="mt-0.5 size-3 shrink-0" />}<span>{st.text}</span></li>)}</ul>
             </div>))}</div>)}
       </Card>

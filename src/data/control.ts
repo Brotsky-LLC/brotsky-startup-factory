@@ -163,10 +163,12 @@ export const DOMAINS: DataDomain[] = [
   {
     id: 'routines', name: 'Routines and runs', holds: 'What runs on a schedule, in which AI client, and the record of every run', page: 'ai-workforce',
     tools: [
+      { name: 'check_in', mode: 'read', min: 1, does: 'What this AI should do now: its own open runs, the routines due now with their last runs, and what comes next. Records the check-in', rule: 'Call first on every scheduled wake. Needs no run_id. Returns stop when emergency stop is on or the client is disconnected' },
       { name: 'list_routines', mode: 'read', min: 1, does: 'Routines with schedule, owner and instructions' },
-      { name: 'start_run', mode: 'write', min: 1, does: 'Open a run. Returns the instructions and the tools this run may use', rule: 'Returns stop when the routine is paused or emergency stop is on' },
+      { name: 'start_run', mode: 'write', min: 1, does: 'Claim a routine and open a run. Returns the instructions, the tools this run may use and the previous run’s note', rule: 'Returns stop when the routine is paused, already claimed by another run, or emergency stop is on' },
+      { name: 'set_run_status', mode: 'write', min: 1, does: 'Report what an open run is doing: working on a step, blocked on something, or waiting on approval', rule: 'Blocked needs blocked_on and needs, and notifies the founder' },
       { name: 'log_run_step', mode: 'write', min: 1, does: 'Record one step of work in the live log' },
-      { name: 'finish_run', mode: 'write', min: 1, does: 'Close the run with a summary and what changed' },
+      { name: 'finish_run', mode: 'write', min: 1, does: 'Close the run with an outcome (done, skipped, failed or partial), a summary and a note for the next run', rule: 'Sets when the routine is next due' },
       { name: 'propose_routine_change', mode: 'propose', min: 2, does: 'Suggest a new schedule or instruction. Creates an approval' },
     ],
     never: 'Change its own schedule, autonomy level or permissions.',

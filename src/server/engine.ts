@@ -439,7 +439,10 @@ export async function updateAgent(t: Tx, id: string, p: AgentPatch): Promise<Res
 export async function updateRoutine(t: Tx, id: string, p: Partial<Omit<Routine, 'id'>>): Promise<Result> {
   const [r] = await t.select().from(s.routines).where(eq(s.routines.id, id))
   if (!r) return { ok: false, toasts: [] }
-  await t.update(s.routines).set(p).where(eq(s.routines.id, id))
+  // A new schedule, or turning a paused routine back on, recomputes when it is next due (from now).
+  const reschedule = ('schedule' in p && p.schedule !== r.schedule) || (p.enabled === true && !r.enabled)
+  const changesInstructions = (['schedule', 'trigger', 'condition', 'autonomy', 'agentId'] as const).some((k) => k in p && p[k] !== r[k])
+  await t.update(s.routines).set({ ...p, ...(reschedule && { nextDueAt: null }), ...(changesInstructions && { version: r.version + 1 }) }).where(eq(s.routines.id, id))
   if ('enabled' in p) await audit(t, { actor: 'founder', kind: 'decision', text: `Founder ${p.enabled ? 'enabled' : 'paused'} routine “${r.name}”` })
   else if ('autonomy' in p || 'budget' in p) await audit(t, { actor: 'founder', kind: 'decision', text: `Founder changed routine “${r.name}”: ${Object.entries(p).map(([k, v]) => `${k} ${v}`).join(', ')}` })
   await bump(t)
