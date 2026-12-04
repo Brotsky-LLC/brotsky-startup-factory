@@ -1,3 +1,5 @@
+import type { BusinessCheckState } from '@/lib/business-routine'
+import type { PullRequestEvent } from '@/lib/pr-event'
 /**
  * Postgres schema for Startup Factory.
  *
@@ -328,6 +330,8 @@ export const routines = pgTable('routines', {
   setupDone: boolean().notNull().default(false),
   /** Tools start_run hands out, the steps, what it writes and when it runs. */
   spec: jsonb().$type<RoutineSpec>(),
+  businessChecks: jsonb().$type<BusinessCheckState[]>(),
+  businessChecksActive: boolean().notNull().default(false),
   /** When the routine is next due, computed from `schedule` (src/lib/cadence.ts). Null = not computed yet. */
   nextDueAt: timestamp({ withTimezone: true }),
   lastRunAt: timestamp({ withTimezone: true }),
@@ -339,7 +343,11 @@ export const routines = pgTable('routines', {
   /** Bumped when the instructions, tools or schedule change. Each run records the version it ran. */
   version: integer().notNull().default(1),
   ...templateState(),
-}, (r) => [index('routines_next_due_idx').on(r.nextDueAt)])
+}, (r) => [
+  index('routines_next_due_idx').on(r.nextDueAt),
+  uniqueIndex('routines_one_consolidated_subject').on(sql`(${r.spec} #>> '{subject,id}')`)
+    .where(sql`${r.state} = 'adopted' AND ${r.businessChecksActive} = true`),
+])
 
 export const aiClients = pgTable('ai_clients', {
   id: text().$type<ClientId>().primaryKey(),
@@ -570,7 +578,7 @@ export type RunNeeds = 'founder' | 'another_ai' | 'retry_later'
 
 /**
  * Routine runs started by an AI client through the Factory MCP (start_run). A run is also the claim:
- * at most one run per routine is open (status 'running') at a time, and it holds a lease that status
+ * one run per routine or per triggering PR is open at a time, and it holds a lease that status
  * updates renew. A run whose lease runs out is marked 'abandoned' and the routine is due again.
  */
 export const routineRuns = pgTable('routine_runs', {
@@ -598,9 +606,15 @@ export const routineRuns = pgTable('routine_runs', {
   /** The AI's note for whoever runs this routine next. */
   nextNote: text(),
   routineVersion: integer(),
+  triggerSource: text().$type<'runner' | 'github' | 'direct'>(),
+  prEvent: jsonb().$type<PullRequestEvent>(),
+  prEventKey: text(),
 }, (t) => [
-  uniqueIndex('routine_runs_one_open').on(t.routineId).where(sql`${t.status} = 'running'`),
+  uniqueIndex('routine_runs_one_open').on(t.routineId).where(sql`${t.status} = 'running' AND ${t.prEvent} IS NULL`),
+  uniqueIndex('routine_runs_one_open_pr').on(t.routineId, sql`(${t.prEvent}->>'repository')`, sql`(${t.prEvent}->>'number')`)
+    .where(sql`${t.status} = 'running' AND ${t.prEvent} IS NOT NULL`),
   index('routine_runs_routine_idx').on(t.routineId, t.startedAt),
+  index('routine_runs_event_idx').on(t.routineId, t.prEventKey).where(sql`${t.prEventKey} IS NOT NULL`),
 ])
 
 /** One row per runner check-in (the hourly check_in call), so the factory can tell when a runner goes quiet. */
@@ -609,6 +623,7 @@ export const runnerCheckins = pgTable('runner_checkins', {
   clientId: text().notNull(),
   accountId: text(),
   at: created(),
+  routineIds: jsonb().$type<string[]>(),
   dueCount: integer().notNull(),
   openCount: integer().notNull(),
 }, (t) => [index('runner_checkins_client_idx').on(t.clientId, t.at)])
