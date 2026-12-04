@@ -50,6 +50,7 @@ export async function updateExperimentAction(id: string, p: E.ExpPatch) { return
 export async function updateAgentAction(id: string, p: E.AgentPatch) { return run((t) => E.updateAgent(t, id, p)) }
 export async function updateRoutineAction(id: string, p: Partial<Omit<Routine, 'id'>>) { return run((t) => E.updateRoutine(t, id, p)) }
 export async function addRoutineAction() { return run((t) => E.addRoutine(t)) }
+export async function saveBusinessChecksAction(subject: ProjectSubject, checks: unknown) { return settings((t) => E.saveBusinessChecks(t, subject, checks)) }
 export async function addPortfolioReviewsAction() { return run((t) => E.addPortfolioReviews(t)) }
 export async function savePortfolioProjectAction(subject: ProjectSubject, id: string | null, input: E.ProjectInput) { return run((t) => E.savePortfolioProject(t, subject, id, input)) }
 export async function setRecordTagsAction(kind: TagRecordKind, id: string, tags: string[]) { return run((t) => E.setRecordTags(t, kind, id, tags)) }
