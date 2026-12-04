@@ -74,6 +74,8 @@ export const businesses = pgTable('businesses', {
   name: text().notNull(),
   kind: text().$type<EntityKind>().notNull(),
   url: text(),
+  /** Uploaded icon (public Vercel Blob URL). Null = use the app icon found at url, then the mark. */
+  iconUrl: text(),
   mark: text().notNull(),
   hue: integer().notNull(),
   tagline: text().notNull(),

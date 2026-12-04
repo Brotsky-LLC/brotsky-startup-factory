@@ -14,14 +14,14 @@ export const STAGE_PHASE: Record<Stage, 'create' | 'build' | 'grow' | 'end'> = {
   Paused: 'end', Sunset: 'end',
 }
 
-export type EntityKind = 'parent' | 'orchestrator' | 'owned' | 'internal' | 'channel' | 'proposed' | 'client' | 'external'
+export type EntityKind = 'parent' | 'orchestrator' | 'owned' | 'internal' | 'managed' | 'channel' | 'proposed' | 'client' | 'external'
 export const PROJECT_STATUSES = ['Planned', 'Active', 'Blocked', 'Done', 'Archived'] as const
 export type ProjectStatus = (typeof PROJECT_STATUSES)[number]
 export type ProjectSubject = { id: string; kind: 'business' | 'external' }
 export const TAG_RECORD_KINDS = ['business', 'external', 'project', 'knowledge'] as const
 export type TagRecordKind = (typeof TAG_RECORD_KINDS)[number]
 export const KIND_LABEL: Record<EntityKind, string> = {
-  parent: 'Parent company', orchestrator: 'Orchestration layer', owned: 'Owned business', internal: 'Internal infrastructure',
+  parent: 'Parent company', orchestrator: 'Orchestration layer', owned: 'Owned business', internal: 'Internal infrastructure', managed: 'Managed business',
   channel: 'Distribution channel', proposed: 'Proposed venture', client: 'Consulting client', external: 'External relationship',
 }
 
@@ -41,6 +41,8 @@ export interface Business {
   name: string
   kind: EntityKind
   url?: string
+  /** Uploaded icon that overrides the app icon found at url. */
+  iconUrl?: string
   mark: string
   hue: number
   tagline: string

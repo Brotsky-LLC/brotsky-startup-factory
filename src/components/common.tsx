@@ -31,8 +31,32 @@ export function LogoFull({ className }: { className?: string }) {
   )
 }
 
-export function BizMark({ biz, size = 22, className }: { biz: { mark: string; hue: number; kind?: EntityKind; name?: string }; size?: number; className?: string }) {
+type MarkSubject = { id?: string; mark: string; hue: number; kind?: EntityKind; name?: string; url?: string | null; iconUrl?: string | null }
+
+/** The image a business shows: its uploaded icon, else its app icon (found at its url by /api/business-icon). */
+export function bizIconSrc(biz: MarkSubject): string | null {
+  if (biz.kind === 'proposed' || biz.kind === 'orchestrator') return null
+  if (biz.iconUrl) return biz.iconUrl
+  if (!biz.id || !biz.url) return null
+  // The url in the query makes browsers fetch again when the site changes.
+  return `/api/business-icon/${encodeURIComponent(biz.id)}?u=${encodeURIComponent(biz.url)}`
+}
+
+export function BizMark({ biz, size = 22, className }: { biz: MarkSubject; size?: number; className?: string }) {
   const proposed = biz.kind === 'proposed'
+  const src = bizIconSrc(biz)
+  const [failed, setFailed] = React.useState<string | null>(null)
+  if (src && failed !== src) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element -- tiny remote icons; the optimizer adds nothing here
+      <img
+        src={src} alt="" aria-hidden="true" width={size} height={size} loading="lazy" decoding="async" draggable={false}
+        onError={() => setFailed(src)}
+        className={cn('inline-block shrink-0 rounded-[5px] bg-card object-cover ring-1 ring-border', className)}
+        style={{ width: size, height: size }}
+      />
+    )
+  }
   return (
     <span
       aria-hidden="true"
@@ -103,7 +127,7 @@ export function StageBadge({ stage }: { stage: Stage }) {
   return <Badge variant={stage === 'Revenue Generating' || stage === 'Scaling' || stage === 'Autonomous Operations' ? 'success' : PHASE_VARIANT[STAGE_PHASE[stage]]}>{stage}</Badge>
 }
 export function KindBadge({ kind, simulated }: { kind: EntityKind; simulated?: boolean }) {
-  const v: Record<EntityKind, BadgeVariant> = { parent: 'primary', orchestrator: 'primary', owned: 'outline', internal: 'info', channel: 'outline', proposed: 'dashed', client: 'warning', external: 'default' }
+  const v: Record<EntityKind, BadgeVariant> = { parent: 'primary', orchestrator: 'primary', owned: 'outline', internal: 'info', managed: 'warning', channel: 'outline', proposed: 'dashed', client: 'warning', external: 'default' }
   return <span className="inline-flex items-center gap-1"><Badge variant={v[kind]}>{KIND_LABEL[kind]}</Badge>{simulated && <Badge variant="sim">Simulated</Badge>}</span>
 }
 export function HealthDot({ health, label = true }: { health: Health; label?: boolean }) {

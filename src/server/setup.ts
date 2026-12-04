@@ -180,7 +180,7 @@ export async function deleteRecord(t: Tx, kind: ReviewKind, id: string): Promise
   return ok()
 }
 
-export type PendingBusinessPatch = Partial<{ name: string; kind: 'owned' | 'internal' | 'proposed'; stage: Stage; tagline: string; description: string; url: string | null; budget: number | null; founderHours: number | null; costs: { infra: number; ai: number; marketing: number; tools: number } | null; costsBasis: 'actual' | 'estimate' | null }>
+export type PendingBusinessPatch = Partial<{ name: string; kind: 'owned' | 'internal' | 'managed' | 'proposed'; stage: Stage; tagline: string; description: string; url: string | null; budget: number | null; founderHours: number | null; costs: { infra: number; ai: number; marketing: number; tools: number } | null; costsBasis: 'actual' | 'estimate' | null }>
 export type PendingEntityPatch = Partial<{ name: string; kind: 'client' | 'external' | 'channel'; tagline: string; description: string; url: string | null }>
 export type PendingKnowledgePatch = Partial<{ title: string; summary: string; body: string }>
 export type PendingSharedCostPatch = Partial<{ name: string; category: string; amount: number; basis: 'actual' | 'estimate' }>
@@ -200,7 +200,7 @@ export async function editRecord(t: Tx, kind: ReviewKind, id: string, patch: Rec
   if (!Object.keys(p).length) return fail('Nothing to change.')
   if (kind === 'business') {
     if (p.stage && !STAGES.includes(p.stage as Stage)) return fail('Unknown stage.')
-    if (p.kind && !['owned', 'internal', 'proposed'].includes(String(p.kind))) return fail('A business is owned, internal or proposed.')
+    if (p.kind && !['owned', 'internal', 'managed', 'proposed'].includes(String(p.kind))) return fail('A business is owned, internal, managed or proposed.')
     if (p.costs && !p.costsBasis && !row.costsBasis) return fail('Label the costs as actual or estimate.')
     if (typeof p.name === 'string') p.mark = initials(p.name)
   }

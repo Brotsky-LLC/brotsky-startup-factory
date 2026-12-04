@@ -56,7 +56,7 @@ function autoLayout(ids: { id: string; kind: EntityKind }[]): Record<string, [nu
   const center = 470
   const biz = ids.filter((e) => e.kind === 'owned' || e.kind === 'internal' || e.kind === 'proposed')
   const left = ids.filter((e) => e.kind === 'client' || e.kind === 'channel')
-  const right = ids.filter((e) => e.kind === 'external')
+  const right = ids.filter((e) => e.kind === 'external' || e.kind === 'managed')
   ids.filter((e) => e.kind === 'parent').forEach((e) => { out[e.id] = [center, 0] })
   ids.filter((e) => e.kind === 'orchestrator').forEach((e) => { out[e.id] = [center, 170] })
   const perRow = 4
@@ -134,7 +134,7 @@ export function Ecosystem() {
               <Markdown className="text-[12.5px] leading-relaxed text-muted-foreground">{ent.description}</Markdown>
               {[['Provides to', provides, 'to'], ['Consumes from / depends on', consumes, 'from']].map(([title, list, key]) => <section key={title as string}><h3 className="label-caps mb-1.5">{title as string}</h3>{(list as typeof provides).length === 0 ? <p className="text-xs text-muted-foreground">Nothing in the visible connection types.</p> : <ul className="space-y-1">{(list as typeof provides).map((r, i) => { const o = entities.find((e) => e.id === r[key as 'to' | 'from'])!; return <li key={i}><button onClick={() => setSel(o.id)} className="flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-xs hover:bg-muted"><span className="h-0 w-3 shrink-0 border-t-2" style={{ borderColor: REL[r.type].color, borderStyle: REL[r.type].dash ? 'dashed' : 'solid' }} /><span className="font-medium">{o.name}</span><span className="min-w-0 flex-1 truncate text-muted-foreground">{r.label}</span></button></li> })}</ul>}</section>)}
               {isBiz && <Button variant="outline" size="sm" className="w-full" onClick={() => nav('business', ent.id)}>Open workspace<ArrowRight /></Button>}
-              {(ent.kind === 'external' || ent.kind === 'client') && <p className="rounded bg-muted p-2 text-xs text-muted-foreground">Not owned by {demo ? 'Demo Holdings' : company}. Excluded from portfolio revenue, costs and autonomy.</p>}
+              {(ent.kind === 'external' || ent.kind === 'client' || ent.kind === 'managed') && <p className="rounded bg-muted p-2 text-xs text-muted-foreground">Not owned by {demo ? 'Demo Holdings' : company}. Excluded from portfolio revenue, costs and autonomy.</p>}
             </CardContent></> : <>
             <CardHeader><CardTitle>How to read the map</CardTitle></CardHeader>
             <CardContent className="space-y-2.5 text-[12.5px] leading-relaxed">
