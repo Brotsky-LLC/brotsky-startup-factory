@@ -5,6 +5,7 @@ import { Background, Controls, Handle, Position, ReactFlow, type Edge, type Node
 import { ArrowRight, Check, CircleDashed, ExternalLink, Pause, Play, Plus, Target, X } from 'lucide-react'
 import { AgentChip, ClientBadge, AIBrief, AutonomyBadge, AutonomyPicker, BasisBadge, BizMark, BizName, DL, Empty, HealthDot, KindBadge, PageHeader, StageBadge, Stat, StatGrid, StatusDot } from '@/components/common'
 import { runProgress } from '@/components/Workflow'
+import { RecordTags, TagFilter } from '@/components/record-tags'
 import { Badge } from '@/components/kit/badge'
 import { Button } from '@/components/kit/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/kit/card'
@@ -41,10 +42,13 @@ const milestoneStatus = (b: Business, day: number, demo: boolean): 'met' | 'unve
 }
 
 export function Businesses() {
-  const { businesses, updateBiz, nav, toast, settings } = useStore()
+  const { businesses, updateBiz, nav, toast, settings, recordTags } = useStore()
   const demo = useDemo()
   const others = demo ? OTHER_ENTITIES.filter((e) => ['consulting', 'harborline', 'shiftwatch', 'founder-blog'].includes(e.id)) : OTHER_ENTITIES
   const [days, setDays] = React.useState(REVIEW_MILESTONES.map((m) => m.day))
+  const [tag, setTag] = React.useState('')
+  const visibleOthers = tag ? others.filter((e) => recordTags[`external:${e.id}`]?.includes(tag)) : others
+  const businessTags = [...businesses.flatMap((b) => recordTags[`business:${b.id}`] ?? []), ...others.flatMap((e) => recordTags[`external:${e.id}`] ?? [])]
   const groups = [['owned', 'Owned businesses'], ['internal', 'Internal infrastructure'], ['proposed', 'Proposed ventures']] as const
   return (
     <>
@@ -53,13 +57,14 @@ export function Businesses() {
         <TabsList><TabsTrigger value="portfolio">Portfolio</TabsTrigger><TabsTrigger value="reviews">Portfolio reviews</TabsTrigger></TabsList>
         <TabsContent value="portfolio" className="space-y-4">
           {businesses.length === 0 && <Card><CardContent className="p-3.5"><Empty title="No businesses yet">Add businesses yourself in setup, or connect an AI client to propose them through the Factory MCP for your review.</Empty></CardContent></Card>}
-          {groups.map(([kind, label]) => { const rows = businesses.filter((b) => b.kind === kind); if (!rows.length) return null; return (
+          <TagFilter tags={businessTags} value={tag} onChange={setTag} />
+          {groups.map(([kind, label]) => { const rows = businesses.filter((b) => b.kind === kind && (!tag || recordTags[`business:${b.id}`]?.includes(tag))); if (!rows.length) return null; return (
             <Card key={kind}><CardHeader><CardTitle>{label}</CardTitle><span className="text-[11.5px] text-muted-foreground">{kind === 'internal' ? 'Judged by productivity gains and cost savings, not by revenue' : kind === 'proposed' ? 'Unvalidated. Not launched.' : `${rows.length} businesses`}</span></CardHeader><BusinessTable rows={rows} /></Card>) })}
           <Card>
             <CardHeader><CardTitle>Not owned by {settings.companyName ?? 'the company'}</CardTitle><span className="text-[11.5px] text-muted-foreground">Shown for context. These never appear in portfolio totals.</span></CardHeader>
-            {others.length === 0 ? <div className="p-3.5"><Empty title="No other entities yet">Consulting clients, external relationships and partners appear here once you add them in setup, or an AI client proposes them and you accept them.</Empty></div> : (
+            {visibleOthers.length === 0 ? <div className="p-3.5">{tag ? <Empty title="No matches for this tag">Choose another tag to see other organizations.</Empty> : <Empty title="No other entities yet">Consulting clients, external relationships and partners appear here once you add them in setup, or an AI client proposes them and you accept them.</Empty>}</div> : (
             <div className="grid gap-px bg-border md:grid-cols-2 xl:grid-cols-4">
-              {others.map((e) => (
+              {visibleOthers.map((e) => (
                 <div key={e.id} className="bg-card p-3.5"><div className="mb-1.5 flex items-center gap-2"><BizMark biz={e} size={22} /><span className="text-[12.5px] font-semibold">{e.name}</span></div><div className="flex flex-wrap items-center gap-1.5"><KindBadge kind={e.kind} />{!demo && <SourceBadge source={(e as { source?: string }).source} runId={(e as { sourceRunId?: string }).sourceRunId} />}</div><p className="mt-1.5 text-xs leading-snug text-muted-foreground">{e.description}</p>{e.kind === 'external' && <Button variant="link" size="xs" className="mt-2 px-0" onClick={() => nav('business', e.id)}>Open {e.name} workspace<ArrowRight /></Button>}</div>))}
             </div>)}
           </Card>
@@ -123,8 +128,10 @@ type PortfolioProject = Snapshot['portfolioProjects'][number]
 const newProject = { name: '', description: '', status: 'Planned' as ProjectStatus, nextAction: '', url: '' }
 
 function ProjectsPanel({ subject }: { subject: ProjectSubject }) {
-  const { portfolioProjects, call } = useStore()
+  const { portfolioProjects, recordTags, call } = useStore()
   const projects = portfolioProjects.filter((p) => subject.kind === 'business' ? p.businessId === subject.id : p.entityId === subject.id)
+  const [tag, setTag] = React.useState('')
+  const visibleProjects = tag ? projects.filter((p) => recordTags[`project:${p.id}`]?.includes(tag)) : projects
   const [editor, setEditor] = React.useState<{ id: string | null; values: typeof newProject } | null>(null)
   const [saving, startSaving] = React.useTransition()
   const statusId = React.useId()
@@ -139,16 +146,16 @@ function ProjectsPanel({ subject }: { subject: ProjectSubject }) {
   }
 
   return <Card>
-    <CardHeader><CardTitle>Projects</CardTitle><Button size="xs" onClick={() => edit()}><Plus />New project</Button></CardHeader>
-    {projects.length ? <Table>
+    <CardHeader><CardTitle>Projects</CardTitle><div className="flex items-center gap-2"><TagFilter tags={projects.flatMap((p) => recordTags[`project:${p.id}`] ?? [])} value={tag} onChange={setTag} /><Button size="xs" onClick={() => edit()}><Plus />New project</Button></div></CardHeader>
+    {visibleProjects.length ? <Table>
       <THead><TR><TH>Project</TH><TH>Status</TH><TH>Next action</TH><TH /></TR></THead>
-      <TBody>{projects.map((p) => <TR key={p.id}>
+      <TBody>{visibleProjects.map((p) => <TR key={p.id}>
         <TD><span className="font-medium">{p.name}</span>{p.description && <p className="mt-1 max-w-prose text-xs text-muted-foreground">{p.description}</p>}{p.url && <a href={p.url} target="_blank" rel="noreferrer" className="mt-1 inline-flex items-center gap-1 text-xs text-primary hover:underline">Open source link<ExternalLink className="size-3" /></a>}</TD>
         <TD><Badge variant={p.status === 'Blocked' ? 'warning' : p.status === 'Active' ? 'info' : p.status === 'Done' ? 'success' : 'default'}>{p.status}</Badge></TD>
         <TD className="text-xs">{p.nextAction || '—'}</TD>
-        <TD className="text-right"><Button size="xs" variant="outline" aria-label={`Edit ${p.name}`} onClick={() => edit(p)}>Edit</Button></TD>
+        <TD><div className="space-y-1"><Button size="xs" variant="outline" aria-label={`Edit ${p.name}`} onClick={() => edit(p)}>Edit</Button><RecordTags kind="project" id={p.id} name={p.name} /></div></TD>
       </TR>)}</TBody>
-    </Table> : <CardContent><Empty title="No projects yet">Track an integration, initiative or other focus here.</Empty></CardContent>}
+    </Table> : <CardContent>{tag ? <Empty title="No projects match this tag">Choose another tag to see more projects.</Empty> : <Empty title="No projects yet">Track an integration, initiative or other focus here.</Empty>}</CardContent>}
     <Dialog open={!!editor} onOpenChange={(open) => { if (!open && !saving) setEditor(null) }}>
       {editor && <SheetContent className="w-full max-w-lg">
         <form className="flex min-h-0 flex-1 flex-col" onSubmit={(event) => {
@@ -179,6 +186,7 @@ function ExternalWorkspace({ entity }: { entity: EntityRow }) {
   return <>
     <PageHeader title={entity.name} desc={entity.description}><KindBadge kind={entity.kind} /></PageHeader>
     <div className="space-y-4">
+      <RecordTags kind="external" id={entity.id} name={entity.name} />
       <ProjectsPanel subject={{ id: entity.id, kind: 'external' }} />
       {reviews.length > 0 && <Card><CardHeader><CardTitle>Weekly reviews</CardTitle></CardHeader><CardContent className="space-y-3">{reviews.map((doc) => <details key={doc.id} className="rounded-md border border-border p-3 text-xs"><summary className="cursor-pointer font-medium">{doc.title}</summary><p className="mt-2 whitespace-pre-wrap">{doc.body}</p></details>)}</CardContent></Card>}
     </div>
@@ -233,6 +241,7 @@ export function BusinessWorkspace() {
         <TabsContent value="Projects"><ProjectsPanel subject={{ id: b.id, kind: 'business' }} /></TabsContent>
 
         <TabsContent value="Overview">
+          <div className="mb-3"><RecordTags kind="business" id={b.id} name={b.name} /></div>
           <StatGrid>
             <Stat label="MRR" value={sim && isCommercial(b) ? usd(simMrr(b)) : b.kind === 'internal' ? 'n/a' : b.revenueConnected ? usd(b.mrr) : '—'} basis={b.kind === 'internal' ? undefined : sim && isCommercial(b) ? 'sim' : b.revenueConnected ? 'actual' : 'unknown'} sub={b.kind === 'internal' ? 'Not a commercial product' : undefined} />
             <Stat label="Paying customers" value={sim && isCommercial(b) ? simCustomers(b) : b.kind === 'internal' ? 'n/a' : b.revenueConnected ? b.customers ?? 0 : '—'} basis={b.kind === 'internal' ? undefined : sim && isCommercial(b) ? 'sim' : b.revenueConnected ? 'actual' : 'unknown'} />
