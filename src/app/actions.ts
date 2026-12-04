@@ -55,6 +55,7 @@ export async function savePortfolioProjectAction(subject: ProjectSubject, id: st
 export async function setRecordTagsAction(kind: TagRecordKind, id: string, tags: string[]) { return run((t) => E.setRecordTags(t, kind, id, tags)) }
 export async function setRoutineClientAction(id: string, clientId: ClientId | null, accountId?: string | null) { return run((t) => E.setRoutineClient(t, id, clientId, accountId)) }
 export async function addClientAccountAction(clientId: ClientId, name: string) { return clients((t) => E.addClientAccount(t, clientId, name)) }
+export async function setAccountProfileAction(clientId: ClientId, accountId: string | null, p: E.AccountProfile) { return clients((t) => E.setAccountProfile(t, clientId, accountId, p)) }
 export async function setAccountAccessAction(id: string, input: Partial<{ connected: boolean; write: boolean }>) { return clients((t) => E.setAccountAccess(t, id, input)) }
 export async function setRoutineSetupAction(id: string, done: boolean) { return run((t) => E.setRoutineSetup(t, id, done)) }
 export async function setClientAccessAction(id: ClientId, p: Partial<{ connected: boolean; write: boolean }>) { return clients((t) => E.setClientAccess(t, id, p)) }

@@ -19,6 +19,9 @@ export interface AiClient {
   schedule: string
   /** The founder's plan price. Null until entered. */
   fee: number | null
+  /** Sign-in email and plan name of the default account. Founder-entered. */
+  email?: string
+  plan?: string
   defaultScope: string
   caveat: string
 }

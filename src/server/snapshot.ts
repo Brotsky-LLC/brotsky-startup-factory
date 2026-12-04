@@ -20,7 +20,7 @@ function clean<T>(row: Record<string, unknown>): T {
 export type RoutineRow = Routine & { clientId: ClientId | null; accountId?: string; setupDone: boolean; spec?: RoutineSpec; nextDueAt?: string; lastRunAt?: string; lastOutcome?: string; priority?: number; maxMinutes?: number; version?: number }
 export type AgentRow = Agent & { clientId: ClientId }
 export type ClientRow = AiClient & { connected: boolean; write: boolean; lastSeenAt?: string; tokens: { id: string; accountId?: string; hint: string; label: string; createdAt: string; lastUsedAt?: string }[] }
-export type ClientAccount = Pick<typeof s.aiClientAccounts.$inferSelect, 'id' | 'clientId' | 'name' | 'connected' | 'write'>
+export type ClientAccount = Pick<typeof s.aiClientAccounts.$inferSelect, 'id' | 'clientId' | 'name' | 'email' | 'plan' | 'fee' | 'connected' | 'write'>
 export type EntityRow = (typeof OTHER_ENTITIES)[number] & { source?: string; sourceRunId?: string; review?: 'pending' | 'accepted' }
 export type RelationshipRow = { id: string; from: string; to: string; type: s.RelType; label: string; source: string; sourceRunId?: string; review: 'pending' | 'accepted' }
 export type KnowledgeRow = KnowledgeDoc & { source: string; sourceRunId?: string; review: 'pending' | 'accepted'; createdAt: string }
@@ -81,7 +81,7 @@ export async function loadSnapshot() {
       nextAction: s.portfolioProjects.nextAction, url: s.portfolioProjects.url,
     }).from(s.portfolioProjects).orderBy(asc(s.portfolioProjects.createdAt), asc(s.portfolioProjects.id)),
     db.select().from(s.recordTags),
-    db.select({ id: s.aiClientAccounts.id, clientId: s.aiClientAccounts.clientId, name: s.aiClientAccounts.name, connected: s.aiClientAccounts.connected, write: s.aiClientAccounts.write }).from(s.aiClientAccounts).orderBy(asc(s.aiClientAccounts.name)),
+    db.select({ id: s.aiClientAccounts.id, clientId: s.aiClientAccounts.clientId, name: s.aiClientAccounts.name, email: s.aiClientAccounts.email, plan: s.aiClientAccounts.plan, fee: s.aiClientAccounts.fee, connected: s.aiClientAccounts.connected, write: s.aiClientAccounts.write }).from(s.aiClientAccounts).orderBy(asc(s.aiClientAccounts.name)),
   ])
   const st = settingsRows[0]
   const mode: Mode = st?.mode ?? 'live'

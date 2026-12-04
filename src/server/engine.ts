@@ -630,7 +630,7 @@ export async function setRecordTags(t: Tx, kind: TagRecordKind, id: string, inpu
   return ok([{ text: 'Tags saved.', tone: 'success' }])
 }
 
-export async function addClientAccount(t: Tx, clientId: ClientId, name: string): Promise<Result> {
+export async function addClientAccount(t: Tx, clientId: ClientId, name: string): Promise<Result<string>> {
   const parsed = z.string().trim().min(2).max(60).safeParse(name)
   if (!parsed.success) return fail('Enter an account label with 2–60 characters.')
   const [client] = await t.select({ name: s.aiClients.name }).from(s.aiClients).where(eq(s.aiClients.id, clientId))
@@ -640,7 +640,51 @@ export async function addClientAccount(t: Tx, clientId: ClientId, name: string):
   if (!created) return fail('An account with that label already exists for this client.')
   await audit(t, { actor: 'founder', kind: 'decision', text: `Founder added the ${client.name} account “${label}”` })
   await bump(t)
-  return ok([{ text: 'Account added. Create a token to connect it.', tone: 'success' }])
+  return ok([{ text: 'Account added. Create a token to connect it.', tone: 'success' }], created.id)
+}
+
+const accountProfile = z.object({
+  name: z.string().trim().min(2).max(60).optional(),
+  email: z.string().trim().toLowerCase().pipe(z.union([z.literal(''), z.email().max(200)])).optional(),
+  plan: z.string().trim().max(60).optional(),
+  fee: z.number().min(0).max(100_000).nullable().optional(),
+}).strict()
+export type AccountProfile = z.input<typeof accountProfile>
+
+/**
+ * Email, plan, monthly price and (for additional accounts) label of one AI account. accountId null
+ * is the client's default account, which keeps its profile on the ai_clients row.
+ */
+export async function setAccountProfile(t: Tx, clientId: ClientId, accountId: string | null, input: AccountProfile): Promise<Result> {
+  const parsed = accountProfile.safeParse(input)
+  if (!parsed.success) return fail('Check the email address, and keep the plan under 60 characters and the price between $0 and $100,000.')
+  const { name, email, plan, fee } = parsed.data
+  const patch = {
+    ...(email !== undefined && { email: email || null }),
+    ...(plan !== undefined && { plan: plan.replace(/\s+/g, ' ') || null }),
+    ...(fee !== undefined && { fee }),
+  }
+  let label: string | undefined
+  if (accountId) {
+    try {
+      const [row] = await t.update(s.aiClientAccounts).set({ ...patch, ...(name && { name: name.replace(/\s+/g, ' ') }) })
+        .where(and(eq(s.aiClientAccounts.id, accountId), eq(s.aiClientAccounts.clientId, clientId))).returning({ name: s.aiClientAccounts.name })
+      label = row?.name
+    } catch (e) {
+      if ((e as { cause?: { code?: string } }).cause?.code === '23505') return fail('Another account of this client already has that label.')
+      throw e
+    }
+  } else {
+    if (name) return fail('The default account has no label to change.')
+    const [row] = Object.keys(patch).length
+      ? await t.update(s.aiClients).set(patch).where(eq(s.aiClients.id, clientId)).returning({ name: s.aiClients.name })
+      : await t.select({ name: s.aiClients.name }).from(s.aiClients).where(eq(s.aiClients.id, clientId))
+    label = row && `${row.name} (default)`
+  }
+  if (!label) return fail('That account is unavailable.')
+  await audit(t, { actor: 'founder', kind: 'decision', text: `Founder updated the account details for “${label}”` })
+  await bump(t)
+  return ok([{ text: 'Account details saved.', tone: 'success' }])
 }
 
 export async function setAccountAccess(t: Tx, id: string, input: Partial<{ connected: boolean; write: boolean }>): Promise<Result> {

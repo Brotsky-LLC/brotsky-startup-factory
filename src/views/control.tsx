@@ -22,6 +22,7 @@ import { useStore } from '@/store'
 import { InlineMarkdown, Markdown } from '@/components/markdown'
 import { describeCadence, parseSchedule } from '@/lib/cadence'
 import { buildRunnerPrompt } from '@/lib/routine-prompt'
+import { AccountsOverview } from './accounts'
 
 /** How an open run reads in the factory, from the status the AI last reported. */
 const RUN_STATE: Record<string, { label: string; variant: 'info' | 'warning' | 'danger' | 'default' }> = {
@@ -481,7 +482,7 @@ export function AIControl() {
   const { routines, routineSetup, clients, businesses, settings } = useStore()
   const demo = settings.mode === 'demo'
   const apis = knownSum(businesses.filter((b) => b.costs).map((b) => b.costs!.ai))
-  const [tab, setTab] = React.useState(() => (clients.some((c) => c.tokens.length) ? 'how' : 'clients'))
+  const [tab, setTab] = React.useState(() => (clients.some((c) => c.tokens.length) ? 'accounts' : 'clients'))
   return (
     <>
       <PageHeader title="AI" accent="Control" desc="The factory has no model of its own. Your AI clients (Claude, Claude Code, ChatGPT, Cursor, Grok or another MCP client) do the work on plans you already pay for, and reach factory data through one MCP server that checks every call. Connecting one is optional." />
@@ -492,7 +493,8 @@ export function AIControl() {
         <Stat label="Routines set up" value={`${routines.filter((r) => routineSetup[r.id]).length} of ${routines.length}`} basis={demo ? 'sim' : undefined} tone={routines.some((r) => !routineSetup[r.id]) ? 'warning' : undefined} sub={apis === null ? 'Product API costs not recorded' : `Product APIs still metered: ${usd(apis)} / mo`} />
       </div>
       <Tabs value={tab} onValueChange={setTab}>
-        <TabsList><TabsTrigger value="how">How it works</TabsTrigger><TabsTrigger value="data">Data access</TabsTrigger><TabsTrigger value="routines">Routine setup</TabsTrigger><TabsTrigger value="clients">Clients and tokens</TabsTrigger><TabsTrigger value="runs">Runs and tool calls</TabsTrigger></TabsList>
+        <TabsList><TabsTrigger value="accounts">Accounts</TabsTrigger><TabsTrigger value="how">How it works</TabsTrigger><TabsTrigger value="data">Data access</TabsTrigger><TabsTrigger value="routines">Routine setup</TabsTrigger><TabsTrigger value="clients">Clients and tokens</TabsTrigger><TabsTrigger value="runs">Runs and tool calls</TabsTrigger></TabsList>
+        <TabsContent value="accounts"><AccountsOverview onOpenRoutines={() => setTab('routines')} /></TabsContent>
         <TabsContent value="how"><HowItWorks /></TabsContent>
         <TabsContent value="data"><DataAccess /></TabsContent>
         <TabsContent value="routines"><RoutineSetup /></TabsContent>
