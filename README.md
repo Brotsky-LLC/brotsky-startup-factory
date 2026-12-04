@@ -135,13 +135,25 @@ The app shows the exact, current instructions per client, with sources, in onboa
 Routines live in the factory. Each AI client gets one scheduled task that runs every hour with the same runner prompt (copy it from **AI Control → Routine setup**):
 
 1. `check_in` lists the AI's own open runs, the routines due now with their last runs, and what comes next. No run id needed.
-2. `start_run` claims a due routine. Only one run per routine can be open, so two AIs never run the same routine at once.
+2. `start_run` claims a due routine. One scheduled run per routine can be open. GitHub events use separate claims by pull request.
 3. `set_run_status` reports `working` (with the current step), `blocked` (with what is missing and who can unblock it) or `waiting_approval`. A blocked run notifies the founder.
 4. `finish_run` closes the run with an outcome (`done`, `skipped`, `failed`, `partial`) and a note for the next run. The factory computes the next due time from the routine's schedule text in the company time zone (`src/lib/cadence.ts`).
 
 A claim lasts the routine's `max_minutes` (45 by default) and every status update or allowed tool call renews it. A run with no activity past its claim is marked abandoned and the routine is due again. Failed or partial runs are retried within the hour, up to twice in a row. Routines still set up as their own scheduled tasks keep working.
 
 Any connected AI can also manage routines, with or without a run: `list_routines` and `get_routine` read them, and `propose_routine`, `propose_routine_change` and `propose_routine_removal` file an approval that carries the exact change. Nothing changes until the founder approves it in the Approval Center; approving applies that change (removing a built-in routine returns it to the template library). Company setup cannot be changed this way.
+
+### Consolidated business routines
+
+In a business or external organization's workspace, open **Business routine → Set up checks**. Save the schedule and instructions for each check in the signed-in Factory. Use one or more recurring schedule strings in `schedules`, or an exact ISO timestamp with an offset in `onceAt` for a one-time reminder. Give each check a stable `id`, a `name`, and `instructions`. Optional `source` records where the schedule came from, `enabled: false` preserves a paused check, and `signals` requests read-only data for this business (`engineering`, `mentionmoth`, `blabadoo` or `prlane`).
+
+Use the hourly runner prompt from AI Control. The assigned account needs a recent check-in before activation. An optional `routine_ids` filter scopes a check-in to an initial rollout. Call `start_run` with `from_runner: true` and pass one `check_results` item per due check to `finish_run`. The factory saves completed findings privately and retries blocked checks independently. Saving reuses the existing routine ID and history. **Restore standalone review** switches the original review back to direct scheduling.
+
+### GitHub-triggered routines
+
+Keep native event subscriptions during migration. For each `r-pr` event pass `pr_event` to `start_run` with `repository`, `number`, the full `head_sha`, and `kind` (`check`, `pull_request` or `review`). Include a stable `event_id` when available so retries of a completed delivery stop. Independent PRs can be processed concurrently. A conflicting claim for the same PR returns stop, and the event source can retry after the existing claim closes. A declined claim never authorizes use of another PR's run.
+
+In **AI Control → Routine setup**, compare **Verified trigger** and its result against the provider's run history. A setup flag is an operator acknowledgment. Verify equivalent trigger, timing, and output coverage before pausing the source schedules. Keep event subscriptions active until their Factory event path is verified.
 
 ### What the MCP enforces
 
