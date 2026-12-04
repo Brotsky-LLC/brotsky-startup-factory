@@ -32,4 +32,4 @@ export const NAV: { section: string; items: NavItem[] }[] = [
   ] },
 ]
 export const ALL_NAV = NAV.flatMap((n) => n.items)
-export const pageLabel = (id: string) => ALL_NAV.find((n) => n.id === id)?.label ?? 'Business'
+export const pageLabel = (id: string) => ALL_NAV.find((n) => n.id === id)?.label ?? (id === 'admin' ? 'Admin' : 'Business')

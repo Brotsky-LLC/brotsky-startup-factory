@@ -89,6 +89,7 @@ Admins can do everything. Members can work in the app but cannot change settings
 - Or set a user's **public metadata** in the Clerk dashboard to `{"role": "admin"}` (or `{"role": "member"}`). Metadata wins over the list.
 - While `FACTORY_ADMINS` is unset, every signed-in user is an admin, so a one-person factory needs nothing. Set it before you invite anyone.
 - With `FACTORY_AUTH=off` the local user is an admin.
+- Admins see an **Admin** link at the foot of the sidebar. The Admin page lists everyone who can sign in, lets an admin make someone an admin or a member (saved as Clerk public metadata), and links to the admin-only pages. You can't change your own role there.
 
 ## Onboarding
 
