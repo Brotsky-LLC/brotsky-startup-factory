@@ -3,7 +3,7 @@ import { AGENTS, HISTORY } from '@/lib/live'
 import * as React from 'react'
 import { Area, Bar, CartesianGrid, ComposedChart, Line, ReferenceLine, ResponsiveContainer, Tooltip as RTooltip, XAxis, YAxis } from 'recharts'
 import { AlertTriangle, ArrowRight, Check, Clock, FlaskConical, Inbox, MessageCircleQuestion, OctagonX, Pencil, Plug, RotateCcw, ShieldCheck, Sparkles, X, Zap } from 'lucide-react'
-import { AIBrief, AgentChip, AutonomyBadge, AXIS, BasisBadge, BizMark, BizName, ChartTip, DL, Empty, GRID, HealthDot, Legend, PageHeader, Segmented, StageBadge, Stat, StatGrid, StatusDot, KindBadge } from '@/components/common'
+import { AIBrief, AgentChip, AutonomyBadge, AXIS, BasisBadge, type Basis, BizMark, BizName, ChartTip, DL, Empty, GRID, HealthDot, Legend, PageHeader, Segmented, StageBadge, Stat, StatusDot, KindBadge } from '@/components/common'
 import { Badge } from '@/components/kit/badge'
 import { Button } from '@/components/kit/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/kit/card'
@@ -157,6 +157,19 @@ function NoData({ title, children, action }: { title: string; children: React.Re
   )
 }
 
+/** One-line placeholder for an empty chart, so charts without data do not push the page down. */
+function ChartPlaceholder({ title, children, action }: { title: string; children: React.ReactNode; action?: React.ReactNode }) {
+  return (
+    <div className="flex flex-col gap-2 px-3.5 py-2.5 sm:flex-row sm:items-center sm:gap-3">
+      <div className="min-w-0 flex-1">
+        <p className="text-[12.5px] font-medium">{title}</p>
+        <p className="text-xs text-muted-foreground">{children}</p>
+      </div>
+      {action}
+    </div>
+  )
+}
+
 /** First-run state of the Command Center: nothing exists yet, so say how it gets filled. */
 function EmptyFactory() {
   const { settings, pending, clients } = useStore()
@@ -182,6 +195,111 @@ function EmptyFactory() {
   )
 }
 
+/**
+ * The single place the Command Center explains missing billing sources. Every revenue-derived figure
+ * (revenue, profit, growth, paying customers, revenue per founder hour) depends on the same fix, so it
+ * is stated once here instead of on every metric, chart and attention row.
+ */
+function FinancialConnectionsNotice({ missing, sources }: { missing: Business[]; sources: number }) {
+  const nav = useStore((s) => s.nav)
+  if (!missing.length) return null
+  const names = missing.slice(0, 3).map((b) => b.name).join(', ') + (missing.length > 3 ? ` and ${missing.length - 3} more` : '')
+  return (
+    <div role="status" className="mb-4 flex items-center gap-3 rounded-lg border border-dashed border-border-strong bg-card px-3.5 py-2.5">
+      <Plug className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <p className="min-w-0 flex-1 text-[12.5px] leading-snug">
+        <span className="font-medium">Revenue is unverified for {missing.length} of {sources} commercial business{sources === 1 ? '' : 'es'}.</span>{' '}
+        <span className="text-muted-foreground"><span className="hidden sm:inline">No billing source is connected for {names}, so revenue, profit, growth and paying customers show as Unverified, never as zero.</span><span className="sm:hidden">Shown as Unverified, never as zero.</span></span>
+      </p>
+      <Button variant="outline" size="xs" className="shrink-0" onClick={() => nav('integrations')}>Connect billing<ArrowRight /></Button>
+    </div>
+  )
+}
+
+/** A compact figure for the operations strip. Same basis badges as Stat, half the height. */
+function Metric({ label, value, sub, basis, tone, onClick }: { label: string; value: React.ReactNode; sub?: React.ReactNode; basis?: Basis; tone?: 'success' | 'danger' | 'warning'; onClick?: () => void }) {
+  const Comp = onClick ? 'button' : 'div'
+  return (
+    <Comp onClick={onClick} className={cn('flex min-w-0 flex-col gap-1 bg-card px-3 py-2.5 text-left', basis === 'sim' && 'sim-hatch', onClick && 'hover:bg-subtle focus-visible:relative focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-ring')}>
+      <span className="label-caps truncate">{label}</span>
+      <span className="flex min-w-0 items-center gap-2">
+        <span className={cn('num text-[17px] font-semibold leading-none tracking-tight', value === '—' && 'text-muted-foreground', tone === 'success' && 'text-success', tone === 'danger' && 'text-danger', tone === 'warning' && 'text-warning')}>{value}</span>
+        {basis && <BasisBadge basis={basis} />}
+      </span>
+      {sub && <span className="truncate text-[11px] text-muted-foreground">{sub}</span>}
+    </Comp>
+  )
+}
+
+/** Profit for one business: simulated, verified, internal value or unknown. Shared by both business tables. */
+function ProfitCell({ b, sim }: { b: Business; sim: boolean }) {
+  const cost = bizCost(b)
+  if (b.kind === 'internal') return <span className="text-muted-foreground">{b.internalSavingsHrs != null ? `${b.internalSavingsHrs} h saved / mo` : 'Internal value'}</span>
+  if (sim && isCommercial(b) && cost !== null) {
+    // The simulated scenario grows costs 1.25x; colour the same signed amount that is shown.
+    const profit = simMrr(b) - Math.round(cost * 1.25)
+    return <span className={cn('num font-mono', profit >= 0 ? 'text-success' : 'text-danger')}>{usd(profit)}</span>
+  }
+  // A connected source without a recorded MRR is unknown revenue, not zero.
+  if (b.revenueConnected && b.mrr != null && cost !== null) return <span className="num font-mono">{usd(b.mrr - cost)}</span>
+  return <span className="text-muted-foreground">—</span>
+}
+
+/** Scannable portfolio list: a compact table from md up, stacked rows on a phone. */
+function PortfolioSummary({ rows, sim }: { rows: Business[]; sim: boolean }) {
+  const nav = useStore((s) => s.nav)
+  return (
+    <>
+      <div className="hidden md:block">
+        <Table>
+          <THead><TR><TH>Business</TH><TH>Stage</TH><TH>Health</TH><TH className="text-right">MRR</TH><TH className="text-right">Op. cost</TH><TH className="text-right">Profit</TH><TH className="text-right">Customers</TH><TH className="text-right">Founder h/wk</TH><TH>Autonomy</TH></TR></THead>
+          <TBody>
+            {rows.map((b) => {
+              const cost = bizCost(b)
+              return (
+                <TR key={b.id} className="cursor-pointer" onClick={() => nav('business', b.id)}>
+                  <TD className="py-1.5"><button className="flex max-w-[260px] items-center gap-2 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-ring" onClick={(e) => { e.stopPropagation(); nav('business', b.id) }}><BizMark biz={b} size={20} /><span className="min-w-0"><span className="flex items-center gap-1.5 font-medium">{b.name}{b.simulated && <Badge variant="sim">Sim</Badge>}</span><span className="block truncate text-[11px] text-muted-foreground">{b.tagline}</span></span></button></TD>
+                  <TD className="py-1.5"><StageBadge stage={b.stage} /></TD>
+                  <TD className="py-1.5"><HealthDot health={b.health} /></TD>
+                  <TD className="py-1.5 text-right"><RevenueCell b={b} /></TD>
+                  <TD className="num py-1.5 text-right font-mono">{cost === null ? <span className="text-muted-foreground">—</span> : usd(cost)}</TD>
+                  <TD className="py-1.5 text-right"><ProfitCell b={b} sim={sim} /></TD>
+                  <TD className="py-1.5 text-right"><RevenueCell b={b} kind="customers" /></TD>
+                  <TD className="num py-1.5 text-right font-mono">{b.founderHours ?? <span className="text-muted-foreground">—</span>}</TD>
+                  <TD className="py-1.5"><AutonomyBadge level={b.autonomy} /></TD>
+                </TR>
+              )
+            })}
+          </TBody>
+        </Table>
+      </div>
+      <ul className="md:hidden">
+        {rows.map((b) => {
+          const cost = bizCost(b)
+          return (
+            <li key={b.id} className="border-b border-border last:border-0">
+              <button onClick={() => nav('business', b.id)} className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left hover:bg-subtle focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
+                <BizMark biz={b} size={24} />
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1.5 text-[12.5px] font-medium">{b.name}{b.simulated && <Badge variant="sim">Sim</Badge>}</span>
+                  <span className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] text-muted-foreground"><StageBadge stage={b.stage} /><HealthDot health={b.health} /></span>
+                </span>
+                <span className="flex shrink-0 flex-col items-end gap-1 text-[11.5px]">
+                  <RevenueCell b={b} />
+                  <span className="num font-mono text-muted-foreground">{cost === null ? 'Costs unrecorded' : `${usd(cost)} / mo`}</span>
+                </span>
+                <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+    </>
+  )
+}
+
+const ATTENTION_PREVIEW = 5
+
 export function CommandCenter() {
   const { scenario, set, nav, businesses, scope, settings, clients } = useStore()
   const demo = settings.mode === 'demo'
@@ -192,72 +310,56 @@ export function CommandCenter() {
   const t = totals(ops, sim ? 'sim' : 'actual', scope === 'all')
   const data = series(ops, sim ? 'sim' : 'actual')
   const history = hasHistory()
-  const attention = useAttention().filter((a) => scope === 'all' || !a.biz || a.biz === scope)
+  const missingBilling = ops.filter((b) => isCommercial(b) && !b.revenueConnected)
+  // The billing blocker is shown once, in the financial notice above, not again as an attention row.
+  const attention = useAttention().filter((a) => (scope === 'all' || !a.biz || a.biz === scope) && !(a.id === 'stripe' && missingBilling.length))
+  const [showAllAttention, setShowAllAttention] = React.useState(false)
+  const visibleAttention = showAllAttention ? attention : attention.slice(0, ATTENTION_PREVIEW)
   const brief = useBriefing()
   const revBasis = sim ? 'sim' : t.mrr === null ? 'unknown' : 'actual'
   const recordedBases = [...ops.filter((b) => b.costs).map((b) => b.costsBasis ?? 'estimate'), ...(scope === 'all' ? useStore.getState().sharedCosts.map((c) => c.basis) : [])]
   const costBasis = sim ? 'sim' : demo ? 'estimate' : recordedBases.length && recordedBases.every((x) => x === 'actual') ? 'actual' : recordedBases.length ? 'estimate' : undefined
   const auto = autonomyScore()
+  const active = scoped.filter((b) => STAGE_PHASE[b.stage] === 'grow').length
   const inDev = scoped.filter((b) => STAGE_PHASE[b.stage] === 'build').length
   const awaiting = scoped.filter((b) => STAGE_PHASE[b.stage] === 'create').length
   const commercial = t.sources > 0
-  const unverifiedSub = commercial ? `${t.connected} of ${t.sources} billing sources connected` : 'No commercial businesses yet'
+  const revenueKnown = t.mrr !== null
   const [sort, setSort] = React.useState<'name' | 'cost' | 'hours'>('name')
   const rows = [...scoped].sort((a, b) => (sort === 'cost' ? (bizCost(b) ?? -1) - (bizCost(a) ?? -1) : sort === 'hours' ? (b.founderHours ?? -1) - (a.founderHours ?? -1) : 0))
   const company = settings.companyName ? ` for ${settings.companyName}` : ''
   const costsSub = t.opex === null ? 'No costs recorded yet' : `${t.costsKnown} of ${ops.length} businesses have costs recorded`
   const lastSeen = clients.filter((c) => c.lastSeenAt).sort((a, b) => (b.lastSeenAt! > a.lastSeenAt! ? 1 : -1))[0]
+  const hoursSaved = history && HISTORY.hoursSaved ? `${HISTORY.hoursSaved[5]} h/wk saved` : t.hoursSaved !== null ? `${t.hoursSaved} h/mo saved` : null
+  const founderSub = t.founderHours === null ? 'Not recorded yet' : sim ? 'If autonomy targets hold' : hoursSaved ? `${hoursSaved}, not revenue` : 'As recorded per business'
+
+  // Charts render only when they have data; the rest collapse into one-line placeholders below them.
+  const showMoney = history || sim
+  const showCustomers = sim
+  const showFounder = history
+  const charts = [showMoney, showCustomers, showFounder].filter(Boolean).length
+  const pipeline: { label: string; value: number; go: () => void }[] = [
+    { label: 'active', value: active, go: () => nav('businesses') },
+    { label: 'in development', value: inDev, go: () => nav('startup-pipeline') },
+    { label: 'awaiting validation', value: awaiting, go: () => nav('startup-pipeline') },
+    { label: `experiment${brief.running === 1 ? '' : 's'} running`, value: brief.running, go: () => nav('growth') },
+  ]
   return (
     <>
-      <PageHeader title="Command" accent="Center" desc={`${today}. The whole company${company} in five minutes: what changed, what agents did, and what needs you.`}>
+      <PageHeader title="Command" accent="Center" desc={`${today}. What changed, what needs you, and how each business is doing${company}.`}>
         {demo && <div className="lg:hidden"><Segmented ariaLabel="Data scenario" value={scenario} onChange={(v) => set({ scenario: v })} options={[{ value: 'actual', label: 'Actuals' }, { value: 'sim', label: <><FlaskConical />Simulated scenario</> }]} /></div>}
       </PageHeader>
       <ScenarioNote />
       {businesses.length === 0 && <EmptyFactory />}
-      <StatGrid>
-        <Stat label="Monthly recurring revenue" value={usd(t.mrr)} basis={commercial || sim ? revBasis : undefined} sub={sim ? 'Base case, six months out' : t.mrr === null ? unverifiedSub : 'Verified'} />
-        <Stat label="Total revenue (30 days)" value={usd(t.mrr)} basis={commercial || sim ? revBasis : undefined} sub={sim ? 'Product only. Consulting excluded.' : commercial ? 'Unverified until a billing source is connected' : 'No commercial businesses yet'} />
-        <Stat label="Operating expenses" value={usd(t.opex)} basis={t.opex === null ? undefined : costBasis} sub={t.opex === null ? 'No costs recorded yet' : 'Per month, incl. shared infrastructure'} />
-        <Stat label="Operating profit" value={usd(t.profit)} basis={commercial || sim ? revBasis : undefined} tone={t.profit !== null ? (t.profit >= 0 ? 'success' : 'danger') : undefined} sub={t.profit === null ? 'Needs verified revenue and recorded costs' : 'Revenue less operating expenses'} />
-        <Stat label="Revenue growth" value="—" basis={commercial || sim ? revBasis : undefined} sub={sim ? 'From a $0 verified base' : 'Needs two verified months'} />
-        <Stat label="Paying customers" value={num(t.customers)} basis={commercial || sim ? revBasis : undefined} sub={sim ? 'Base case, six months out' : commercial ? 'None verified. None invented.' : 'No commercial businesses yet'} />
-        <Stat label="Active businesses" value={scoped.filter((b) => STAGE_PHASE[b.stage] === 'grow').length} sub={`${scoped.filter((b) => b.kind === 'internal').length} internal infrastructure`} onClick={() => nav('businesses')} />
-        <Stat label="In development" value={inDev} sub="Planning through Ready to Launch" onClick={() => nav('startup-pipeline')} />
-        <Stat label="Awaiting validation" value={awaiting} sub="Discovered through Awaiting Approval" onClick={() => nav('startup-pipeline')} />
-        <Stat label="Metered AI spend" value={usd(t.ai)} basis={t.ai === null ? undefined : costBasis} sub={t.ai === null ? 'No AI costs recorded yet' : 'Product APIs only. Agents run on subscriptions'} />
-        <Stat label="Founder hours per week" value={t.founderHours ?? '—'} basis={t.founderHours === null ? undefined : sim ? 'sim' : demo ? 'sample' : 'estimate'} sub={t.founderHours === null ? 'Not recorded yet' : sim ? 'If autonomy targets hold' : history && HISTORY.founderHours ? `Down from ${HISTORY.founderHours[0]} six months ago` : 'As recorded per business'} />
-        <Stat label="Revenue per founder hour" value={t.revPerHour === null ? '—' : usd(t.revPerHour)} basis={commercial || sim ? revBasis : undefined} sub="The primary measure of success" />
-      </StatGrid>
-      <div className="mt-px grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-border lg:grid-cols-4">
-        <Stat label="Hours saved by automation" value={history && HISTORY.hoursSaved ? `${HISTORY.hoursSaved[5]} / wk` : t.hoursSaved !== null ? `${t.hoursSaved} / mo` : '—'} basis={history || t.hoursSaved !== null ? 'savings' : undefined} sub={history || t.hoursSaved !== null ? 'Never counted as revenue' : 'Not measured yet'} />
-        <Stat label="Portfolio autonomy" value={auto ? `${auto.score}%` : '—'} basis={auto ? (demo ? 'sample' : 'actual') : undefined} sub={auto ? `${auto.autonomous} of ${auto.autonomous + auto.human} tasks without intervention` : 'Measured once routines run'} onClick={() => nav('settings-automation')} />
-        <Stat label="Decisions waiting" value={brief.decisions.length} tone={brief.decisions.length ? 'warning' : undefined} sub="In the Approval Center" onClick={() => nav('approvals')} />
-        <Stat label="Experiments running" value={brief.running} sub="Customer acquisition" onClick={() => nav('growth')} />
-      </div>
+      <FinancialConnectionsNotice missing={missingBilling} sources={t.sources} />
 
-      <div className="mt-4 grid gap-4 xl:grid-cols-[1.15fr_1fr]">
-        <Card>
-          <CardHeader><CardTitle><Zap />What Needs My Attention</CardTitle><span className="text-[11.5px] text-muted-foreground">{attention.length} item{attention.length === 1 ? '' : 's'}. Routine work is handled by policy.</span></CardHeader>
-          <div>
-            {attention.length === 0 && <div className="p-3.5"><Empty title="Nothing needs you right now">Approvals, review requests, blockers and risks appear here as AI clients and routines create them.</Empty></div>}
-            {attention.map((a, i) => (
-              <div key={a.id} className="flex items-start gap-3 border-b border-border px-3.5 py-2.5 last:border-0">
-                <span className="num mt-0.5 w-4 shrink-0 font-mono text-[11px] text-muted-foreground">{i + 1}</span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><Badge variant={TYPE_VARIANT[a.type]}>{a.type}</Badge><span className="text-[12.5px] font-medium">{a.title}</span></div>
-                  <p className="mt-0.5 text-xs text-muted-foreground">{a.why}</p>
-                </div>
-                <Button variant="outline" size="xs" onClick={a.go}>{a.cta}<ArrowRight /></Button>
-              </div>
-            ))}
-          </div>
-        </Card>
+      <div className="grid items-start gap-4 xl:grid-cols-[1fr_1.15fr]">
         {brief.kind === 'demo' ? (
           <AIBrief title="Daily executive briefing" footer={<><Button variant="outline" size="xs" onClick={() => nav('executive-briefing')}>Read the full briefing<ArrowRight /></Button><span className="text-[11px] text-muted-foreground">Demo edition</span></>}>
-            <p><b>Portfolio.</b> {brief.happened[0]}</p>
-            <p><b>Agents.</b> {brief.agents[0]}</p>
-            <p><b>Money.</b> {brief.financial[0]} {brief.financial[1]}</p>
             <p><b>Today.</b> {brief.priorities[0]} {brief.priorities[1]}</p>
+            <p><b>Portfolio.</b> {brief.happened[0]}</p>
+            <p className="hidden sm:block"><b>Agents.</b> {brief.agents[0]}</p>
+            <p className="hidden sm:block"><b>Money.</b> {brief.financial[0]}</p>
           </AIBrief>
         ) : brief.kind === 'ai' && brief.doc ? (
           <AIBrief title="Daily executive briefing" footer={<><Button variant="outline" size="xs" onClick={() => nav('executive-briefing')}>Read the full briefing<ArrowRight /></Button><span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">{brief.doc.date}<SourceBadge source={brief.doc.source} runId={brief.doc.sourceRunId} /></span></>}>
@@ -265,21 +367,68 @@ export function CommandCenter() {
             <p>{brief.doc.summary}</p>
           </AIBrief>
         ) : (
-          <Card>
+          // With no briefing yet, phones lead with the attention list instead of an empty card.
+          <Card className="order-last xl:order-none">
             <CardHeader><CardTitle><Sparkles />Daily executive briefing</CardTitle></CardHeader>
-            <CardContent><NoData title="No briefing yet" action={<Button variant="outline" size="xs" onClick={() => nav('settings-automation')}>Set up the briefing routine</Button>}>
-              The briefing is written by your AI client when it runs the “Daily executive briefing” routine and saves it through the MCP.{lastSeen ? '' : ' No AI client has connected yet.'}
-            </NoData></CardContent>
+            <ChartPlaceholder title="No briefing yet" action={<Button variant="outline" size="xs" className="self-start sm:self-center" onClick={() => nav('settings-automation')}>Set up the briefing routine</Button>}>
+              Your AI client writes it when it runs the “Daily executive briefing” routine and saves it through the MCP.{lastSeen ? '' : ' No AI client has connected yet.'}
+            </ChartPlaceholder>
           </Card>
         )}
+        <Card>
+          <CardHeader><CardTitle><Zap />What Needs My Attention</CardTitle><span className="text-[11.5px] text-muted-foreground">{attention.length} item{attention.length === 1 ? '' : 's'}. Routine work is handled by policy.</span></CardHeader>
+          <div>
+            {attention.length === 0 && <div className="p-3.5"><Empty title="Nothing needs you right now">Approvals, review requests, blockers and risks appear here as AI clients and routines create them.</Empty></div>}
+            {visibleAttention.map((a, i) => (
+              <div key={a.id} className="flex items-start gap-3 border-b border-border px-3.5 py-2 last:border-0">
+                <span className="num mt-0.5 w-4 shrink-0 font-mono text-[11px] text-muted-foreground">{i + 1}</span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><Badge variant={TYPE_VARIANT[a.type]}>{a.type}</Badge><span className="text-[12.5px] font-medium">{a.title}</span></div>
+                  <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{a.why}</p>
+                  <Button variant="outline" size="xs" className="mt-1.5 sm:hidden" onClick={a.go}>{a.cta}<ArrowRight /></Button>
+                </div>
+                <Button variant="outline" size="xs" className="hidden sm:inline-flex" onClick={a.go}>{a.cta}<ArrowRight /></Button>
+              </div>
+            ))}
+            {attention.length > ATTENTION_PREVIEW && (
+              <button aria-expanded={showAllAttention} onClick={() => setShowAllAttention((v) => !v)} className="w-full border-t border-border px-3.5 py-2 text-left text-xs text-primary hover:bg-subtle focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
+                {showAllAttention ? 'Show fewer' : `Show ${attention.length - ATTENTION_PREVIEW} more`}
+              </button>
+            )}
+          </div>
+        </Card>
       </div>
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">
-        <Card className="2xl:col-span-1">
-          <CardHeader><CardTitle>Revenue, expenses and profit</CardTitle>{(history || sim) && <Legend items={[{ label: 'Expenses (est.)', color: 'var(--chart-6)' }, ...(sim ? [{ label: 'Sim. revenue', color: 'var(--sim)', dashed: true }, { label: 'Sim. profit', color: 'var(--chart-2)', dashed: true }] : [])]} />}</CardHeader>
-          <CardContent>
-            {history || sim ? (
-              <>
+      <Card className="mt-4">
+        <CardHeader className="flex-wrap gap-y-2">
+          <CardTitle>Portfolio</CardTitle>
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-muted-foreground">
+            {pipeline.map((p) => <button key={p.label} onClick={p.go} className="rounded-sm hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring"><span className="num font-mono font-medium text-foreground">{p.value}</span> {p.label}</button>)}
+            {rows.length > 1 && <Select ariaLabel="Sort businesses" value={sort} onChange={setSort} className="h-7 text-xs" options={[{ value: 'name', label: 'Sort: portfolio order' }, { value: 'cost', label: 'Sort: operating cost' }, { value: 'hours', label: 'Sort: founder hours' }]} />}
+          </span>
+        </CardHeader>
+        <div className={cn('grid grid-cols-2 gap-px border-b border-border bg-border sm:grid-cols-3', revenueKnown || sim ? 'lg:grid-cols-8' : 'lg:grid-cols-6')}>
+          <Metric label="Revenue (MRR)" value={usd(t.mrr)} basis={commercial || sim ? revBasis : undefined} sub={sim ? 'Base case, six months out' : !commercial ? 'No commercial businesses' : revenueKnown ? (t.revPerHour === null ? 'Verified' : `${usd(t.revPerHour)} per founder hour`) : `${t.connected} of ${t.sources} sources connected`} />
+          {(revenueKnown || sim) && <Metric label="Operating profit" value={usd(t.profit)} basis={revBasis} tone={t.profit !== null ? (t.profit >= 0 ? 'success' : 'danger') : undefined} sub={t.profit === null ? 'Needs recorded costs' : 'Revenue less expenses'} />}
+          {(revenueKnown || sim) && <Metric label="Paying customers" value={num(t.customers)} basis={revBasis} sub={sim ? 'Base case, six months out' : 'From billing'} />}
+          <Metric label="Operating expenses" value={usd(t.opex)} basis={t.opex === null ? undefined : costBasis} sub={t.opex === null ? 'No costs recorded yet' : 'Per month, incl. shared'} />
+          <Metric label="Metered AI spend" value={usd(t.ai)} basis={t.ai === null ? undefined : costBasis} sub={t.ai === null ? 'No AI costs recorded' : 'Product APIs only'} />
+          <Metric label="Founder hours / wk" value={t.founderHours ?? '—'} basis={t.founderHours === null ? undefined : sim ? 'sim' : demo ? 'sample' : 'estimate'} sub={founderSub} />
+          <Metric label="Portfolio autonomy" value={auto ? `${auto.score}%` : '—'} basis={auto ? (demo ? 'sample' : 'actual') : undefined} sub={auto ? `${auto.autonomous} of ${auto.autonomous + auto.human} tasks unassisted` : 'Measured once routines run'} onClick={() => nav('settings-automation')} />
+          <Metric label="Decisions waiting" value={brief.decisions.length} tone={brief.decisions.length ? 'warning' : undefined} sub="In the Approval Center" onClick={() => nav('approvals')} />
+        </div>
+        {rows.length ? <PortfolioSummary rows={rows} sim={sim} /> : <div className="p-3.5"><Empty title="No businesses yet">Businesses appear here after you accept them. An AI client proposes them during setup, or you add one under Startup Pipeline.</Empty></div>}
+      </Card>
+      {scope !== 'all' && <p className="mt-2 text-xs text-muted-foreground">Filtered to one business. <button className="text-primary hover:underline" onClick={() => set({ scope: 'all' })}>Show all {businesses.length}</button></p>}
+      <p className="mt-2 text-[11.5px] text-muted-foreground">{costsSub}.</p>
+
+      <h2 className="label-caps mb-2 mt-6">Trends</h2>
+      {charts > 0 && (
+        <div className={cn('grid gap-4', charts > 1 && 'lg:grid-cols-2', charts > 2 && '2xl:grid-cols-3')}>
+          {showMoney && (
+            <Card>
+              <CardHeader><CardTitle>Revenue, expenses and profit</CardTitle><Legend items={[{ label: 'Expenses (est.)', color: 'var(--chart-6)' }, ...(sim ? [{ label: 'Sim. revenue', color: 'var(--sim)', dashed: true }, { label: 'Sim. profit', color: 'var(--chart-2)', dashed: true }] : [])]} /></CardHeader>
+              <CardContent>
                 <div className="h-52">
                   <ResponsiveContainer width="100%" height="100%">
                     <ComposedChart data={data} margin={{ top: 6, right: 6, left: -14, bottom: 0 }}>
@@ -294,33 +443,27 @@ export function CommandCenter() {
                   </ResponsiveContainer>
                 </div>
                 {!sim && <p className="mt-2 text-[11.5px] text-muted-foreground">No revenue line is drawn. Revenue is unverified until a billing source is connected.</p>}
-              </>
-            ) : (
-              <NoData title="No monthly history yet">Expenses appear here once costs are recorded, by you or by an AI client’s cost routine. Revenue appears only from a connected billing source.</NoData>
-            )}
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader><CardTitle>Paying customers</CardTitle>{(commercial || sim) && <BasisBadge basis={revBasis} />}</CardHeader>
-          <CardContent>
-            {sim ? (
-              <div className="h-52"><ResponsiveContainer width="100%" height="100%">
-                <ComposedChart data={data} margin={{ top: 6, right: 6, left: -22, bottom: 0 }}>
-                  <CartesianGrid {...GRID} /><XAxis dataKey="month" {...AXIS} /><YAxis {...AXIS} allowDecimals={false} />
-                  <RTooltip content={<ChartTip />} cursor={{ stroke: 'var(--border-strong)' }} />
-                  <ReferenceLine x={data[5]?.month} stroke="var(--border-strong)" strokeDasharray="3 3" />
-                  <Area dataKey="simCustomers" name="Sim. customers" stroke="var(--sim)" strokeDasharray="4 3" fill="var(--sim)" fillOpacity={0.1} strokeWidth={2} dot={{ r: 2 }} isAnimationActive={false} />
-                </ComposedChart></ResponsiveContainer></div>
-            ) : (
-              <NoData title="No verified customer history" action={<Button variant="outline" size="xs" onClick={() => nav('integrations')}>Connect a billing source</Button>}>Customer growth appears here once a billing source is connected. Sign-ups and traffic are tracked under Growth and are not shown as customers.</NoData>
-            )}
-          </CardContent>
-        </Card>
-        <Card className="lg:col-span-2 2xl:col-span-1">
-          <CardHeader><CardTitle>Founder involvement</CardTitle>{history && <Legend items={[{ label: 'Founder hours / wk', color: 'var(--chart-1)' }, { label: 'Hours saved / wk', color: 'var(--chart-5)' }]} />}</CardHeader>
-          <CardContent>
-            {history ? (
-              <>
+              </CardContent>
+            </Card>
+          )}
+          {showCustomers && (
+            <Card>
+              <CardHeader><CardTitle>Paying customers</CardTitle><BasisBadge basis={revBasis} /></CardHeader>
+              <CardContent>
+                <div className="h-52"><ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={data} margin={{ top: 6, right: 6, left: -22, bottom: 0 }}>
+                    <CartesianGrid {...GRID} /><XAxis dataKey="month" {...AXIS} /><YAxis {...AXIS} allowDecimals={false} />
+                    <RTooltip content={<ChartTip />} cursor={{ stroke: 'var(--border-strong)' }} />
+                    <ReferenceLine x={data[5]?.month} stroke="var(--border-strong)" strokeDasharray="3 3" />
+                    <Area dataKey="simCustomers" name="Sim. customers" stroke="var(--sim)" strokeDasharray="4 3" fill="var(--sim)" fillOpacity={0.1} strokeWidth={2} dot={{ r: 2 }} isAnimationActive={false} />
+                  </ComposedChart></ResponsiveContainer></div>
+              </CardContent>
+            </Card>
+          )}
+          {showFounder && (
+            <Card className={cn(charts === 3 && 'lg:col-span-2 2xl:col-span-1')}>
+              <CardHeader><CardTitle>Founder involvement</CardTitle><Legend items={[{ label: 'Founder hours / wk', color: 'var(--chart-1)' }, { label: 'Hours saved / wk', color: 'var(--chart-5)' }]} /></CardHeader>
+              <CardContent>
                 <div className="h-52"><ResponsiveContainer width="100%" height="100%">
                   <ComposedChart data={data} margin={{ top: 6, right: 6, left: -22, bottom: 0 }}>
                     <CartesianGrid {...GRID} /><XAxis dataKey="month" {...AXIS} /><YAxis {...AXIS} />
@@ -330,22 +473,20 @@ export function CommandCenter() {
                     {sim && <Line dataKey="simHours" name="Sim. founder hours" stroke="var(--chart-1)" strokeDasharray="4 3" dot={false} strokeWidth={1.5} isAnimationActive={false} />}
                   </ComposedChart></ResponsiveContainer></div>
                 <p className="mt-2 text-[11.5px] text-muted-foreground">{demo ? 'Demo time log.' : 'Recorded time log.'} Hours saved are internal savings and never added to revenue.</p>
-              </>
-            ) : (
-              <NoData title="No time log yet">Founder hours appear here once they are recorded per business. Hours saved by automation are internal savings and are never added to revenue.</NoData>
-            )}
-          </CardContent>
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      )}
+      {charts < 3 && (
+        <Card className={cn(charts > 0 && 'mt-4')}>
+          <div className="divide-y divide-border">
+            {!showMoney && <ChartPlaceholder title="Revenue, expenses and profit: no monthly history yet">Expenses appear once costs are recorded, by you or by an AI client’s cost routine. Revenue appears only from a connected billing source.</ChartPlaceholder>}
+            {!showCustomers && <ChartPlaceholder title="Paying customers: no verified history">{commercial ? 'Appears once a billing source is connected. Sign-ups and traffic are tracked under Growth and are not counted as customers.' : 'Appears once a commercial business has a connected billing source.'}</ChartPlaceholder>}
+            {!showFounder && <ChartPlaceholder title="Founder involvement: no time log yet">Founder hours appear once they are recorded per business. Hours saved by automation are internal savings and never added to revenue.</ChartPlaceholder>}
+          </div>
         </Card>
-      </div>
-
-      <Card className="mt-4">
-        <CardHeader><CardTitle>Business performance</CardTitle>
-          {rows.length > 1 && <Select ariaLabel="Sort businesses" value={sort} onChange={setSort} className="h-7 text-xs" options={[{ value: 'name', label: 'Sort: portfolio order' }, { value: 'cost', label: 'Sort: operating cost' }, { value: 'hours', label: 'Sort: founder hours' }]} />}
-        </CardHeader>
-        {rows.length ? <BusinessTable rows={rows} /> : <div className="p-3.5"><Empty title="No businesses yet">Businesses appear here after you accept them. An AI client proposes them during setup, or you add one under Startup Pipeline.</Empty></div>}
-      </Card>
-      {scope !== 'all' && <p className="mt-2 text-xs text-muted-foreground">Filtered to one business. <button className="text-primary hover:underline" onClick={() => set({ scope: 'all' })}>Show all {businesses.length}</button></p>}
-      <p className="mt-2 text-[11.5px] text-muted-foreground">{costsSub}.</p>
+      )}
     </>
   )
 }
@@ -376,7 +517,7 @@ export function BusinessTable({ rows }: { rows: Business[] }) {
               <TD><StageBadge stage={b.stage} /></TD>
               <TD className="text-right"><RevenueCell b={b} /></TD>
               <TD className="num text-right font-mono">{cost === null ? <span className="text-muted-foreground">Not recorded</span> : usd(cost)}</TD>
-              <TD className="text-right">{b.kind === 'internal' ? <span className="text-muted-foreground">{b.internalSavingsHrs != null ? `${b.internalSavingsHrs} h saved / mo` : 'Internal value'}</span> : sim && isCommercial(b) && cost !== null ? <span className={cn('num font-mono', simMrr(b) - cost >= 0 ? 'text-success' : 'text-danger')}>{usd(simMrr(b) - Math.round(cost * 1.25))}</span> : b.revenueConnected && cost !== null ? <span className="num font-mono">{usd((b.mrr ?? 0) - cost)}</span> : <span className="text-muted-foreground">—</span>}</TD>
+              <TD className="text-right"><ProfitCell b={b} sim={sim} /></TD>
               <TD className="text-muted-foreground">{b.kind === 'internal' ? 'Internal value' : 'No verified base'}</TD>
               <TD className="text-right"><RevenueCell b={b} kind="customers" /></TD>
               <TD><HealthDot health={b.health} /></TD>
