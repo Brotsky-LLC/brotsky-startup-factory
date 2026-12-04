@@ -270,7 +270,20 @@ ROUTINE_SPEC['r-setup'] = {
   ],
 }
 
-export const getRoutineSpec = (r: { id: string; spec?: RoutineSpec | null }) => ROUTINE_SPEC[r.id] ?? r.spec ?? undefined
+export function getRoutineSpec(r: { id: string; spec?: RoutineSpec | null; schedule?: string; trigger?: string; condition?: string }): RoutineSpec | undefined {
+  const declared = ROUTINE_SPEC[r.id] ?? r.spec
+  if (declared) return declared
+  if (!r.schedule) return undefined
+  return {
+    when: r.trigger === 'Schedule' || !r.trigger ? r.schedule : r.trigger,
+    writes: 'A run summary in Startup Factory.',
+    tools: ['start_run', 'finish_run'],
+    steps: [
+      `Check the configured condition: ${r.condition || 'Always'}. Use the trigger context supplied by the founder or client.`,
+      'Record the outcome in the run summary. State what evidence is missing if the condition cannot be evaluated.',
+    ],
+  }
+}
 
 export const MCP_URL = 'https://factory.example.com/mcp'
 
