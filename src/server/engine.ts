@@ -239,6 +239,31 @@ export async function decideApproval(t: Tx, id: string, status: Approval['status
   const canReopen = status === 'pending' && (a.status === 'deferred' || a.status === 'info-requested')
   if (a.status !== 'pending' && !canReopen) return fail('This approval has already been decided.')
   const requestedBudget = requestedMonthlyBudget(a)
+  const approving = status === 'approved' || status === 'modified'
+  const sunset = approving && a.type === 'Discontinuing a business' && id === `ap-sunset-${a.biz}`
+  if (sunset) {
+    const business = await getBiz(t, a.biz)
+    if (!business) return fail('The business for this request no longer exists.')
+    const [playbook] = await t.select().from(s.playbooks).where(eq(s.playbooks.id, 'pb-sunset'))
+    if (!playbook) return fail('The sunset playbook is unavailable.')
+    const st = await settingsRow(t)
+    if (st.mode === 'demo' && st.emergencyStop) return fail('Emergency stop is on. Resume work before approving this simulation.', 'danger')
+
+    await t.update(s.approvals).set({ status, note: note ?? null }).where(eq(s.approvals.id, id))
+    await audit(t, { actor: 'founder', kind: 'decision', text: `Founder ${status} “${a.title}”${note ? ` (${note})` : ''}` })
+    await logActivity(t, { agentId: 'founder', biz: a.biz, text: `Approved: ${a.title}`, kind: 'founder' })
+    if (st.mode === 'demo') {
+      return executePlaybook(t, playbook.id, business.id)
+    }
+
+    const title = `Sunset checklist · ${business.name}`
+    const summary = 'Wind-down decision approved. Review and carry out the checklist manually.'
+    const steps = playbook.steps.map((step, index) => `${index + 1}. ${step.name}${step.approval ? ` (${step.approval} approval)` : ''}`)
+    const body = [summary, '', ...steps, '', 'Confirm customer notice, required approvals, and recoverable exports before changing billing or infrastructure.'].join('\n')
+    await addKnowledge(t, { title, type: 'Sunset checklist', biz: business.name, summary, body, tags: ['sunset'], date: new Intl.DateTimeFormat('en-US', { month: 'short', year: 'numeric', timeZone: st.timeZone }).format(new Date()) })
+    await notify(t, title, summary, 'knowledge-base', 'info')
+    return ok([{ text: 'Approved. Review the manual sunset checklist in the Knowledge Base.', tone: 'success' }])
+  }
   const modifiedAmount = status === 'modified' ? amount : undefined
   if (status === 'modified' && (modifiedAmount === undefined || !Number.isFinite(modifiedAmount) || modifiedAmount < 0)) return fail('Enter a valid approved amount.')
   const approvedBudget = modifiedAmount ?? requestedBudget
@@ -254,8 +279,7 @@ export async function decideApproval(t: Tx, id: string, status: Approval['status
   await audit(t, { actor: 'founder', kind: 'decision', text: `Founder ${status === 'info-requested' ? 'requested more information on' : status} “${a.title}”${note ? ` (${note})` : ''}` })
   await logActivity(t, { agentId: 'founder', biz: a.biz, text: `${status === 'approved' ? 'Approved' : status === 'rejected' ? 'Rejected' : status === 'deferred' ? 'Deferred' : status === 'modified' ? 'Approved with changes' : status === 'pending' ? 'Reopened' : 'Asked for more information on'}: ${a.title}`, kind: 'founder' })
   await bump(t)
-  const approved = status === 'approved' || status === 'modified'
-  if (!approved) return ok([{ text: `Recorded: ${status.replace('-', ' ')}`, tone: 'info' }])
+  if (!approving) return ok([{ text: `Recorded: ${status.replace('-', ' ')}`, tone: 'info' }])
   const toasts: Toast[] = [{ text: 'Approved. The requesting agent has been notified.', tone: 'success' }]
   if (id === 'ap-lw-validation') {
     await t.update(s.opportunities).set({ status: 'approved' }).where(eq(s.opportunities.id, 'opp-leakwatch'))
@@ -407,7 +431,7 @@ export async function addRoutine(t: Tx): Promise<Result<string>> {
   const id = uid('r')
   const { defaultAutonomy } = await settingsRow(t)
   const [maxSort] = await t.select({ m: sql<number>`coalesce(max(${s.routines.sortOrder}), 0)::int` }).from(s.routines)
-  await t.insert(s.routines).values({ id, sortOrder: maxSort.m + 1, name: 'New automation', schedule: 'Every day, 9:00 AM', trigger: 'Schedule', condition: 'Always', agentId: 'ops', budget: 1, autonomy: defaultAutonomy, enabled: false, lastRun: 'Never', nextRun: 'When enabled', notify: 'Briefing', scope: 'Portfolio', clientId: null, setupDone: false, spec: null })
+  await t.insert(s.routines).values({ id, sortOrder: maxSort.m + 1, name: 'New automation', schedule: 'Every day, 9:00 AM', trigger: 'Schedule', condition: 'Always', agentId: 'ops', budget: 1, autonomy: defaultAutonomy, enabled: false, lastRun: 'Never', nextRun: 'When enabled', notify: 'Briefing', scope: 'Portfolio', clientId: null, setupDone: false, spec: null, state: 'adopted' })
   await bump(t)
   return ok([], id)
 }
@@ -602,7 +626,10 @@ export async function requestSunset(t: Tx, bizId: string): Promise<Result> {
   const b = await getBiz(t, bizId)
   if (!b) return { ok: false, toasts: [] }
   const monthly = b.costs ? b.costs.infra + b.costs.ai + b.costs.marketing + b.costs.tools : null
-  await t.insert(s.approvals).values({ id: `ap-sunset-${b.id}`, title: `Discontinue ${b.name}`, type: 'Discontinuing a business', agentId: 'strategist', biz: b.id, rationale: 'Requested by the founder from the business settings. The sunset playbook will run only after this is approved.', evidence: ['Founder request'], cost: 0, benefit: [monthly !== null && `Frees about $${monthly} a month`, b.founderHours !== null && `${b.founderHours} founder hours a week`].filter(Boolean).join(' and ') || 'Frees the costs and founder time this business uses.', risks: ['Customers, if any, need notice and data export', 'Other businesses may depend on it'], alternatives: ['Pause instead', 'Move to Maintain with a lower budget'], noAction: 'The business continues as it is.', priority: 'high', status: 'pending', age: 'Just now', rollback: 'Not reversible after infrastructure teardown.', source: 'founder' }).onConflictDoUpdate({ target: s.approvals.id, set: { status: 'pending', age: 'Just now' } })
+  const { mode } = await settingsRow(t)
+  const approvedWork = mode === 'demo' ? 'Approval starts the simulated sunset playbook.' : 'Approval creates a manual wind-down checklist in the Knowledge Base.'
+  const rationale = `Requested by the founder from the business settings. ${approvedWork}`
+  await t.insert(s.approvals).values({ id: `ap-sunset-${b.id}`, title: `Discontinue ${b.name}`, type: 'Discontinuing a business', agentId: 'strategist', biz: b.id, rationale, evidence: ['Founder request'], cost: 0, benefit: [monthly !== null && `Frees about $${monthly} a month`, b.founderHours !== null && `${b.founderHours} founder hours a week`].filter(Boolean).join(' and ') || 'Frees the costs and founder time this business uses.', risks: ['Customers, if any, need notice and data export', 'Other businesses may depend on it'], alternatives: ['Pause instead', 'Move to Maintain with a lower budget'], noAction: 'The business continues as it is.', priority: 'high', status: 'pending', age: 'Just now', rollback: 'Not reversible after infrastructure teardown.', source: 'founder' }).onConflictDoUpdate({ target: s.approvals.id, set: { status: 'pending', age: 'Just now', rationale } })
   await audit(t, { actor: 'founder', kind: 'decision', text: `Founder requested discontinuing ${b.name}` })
   await bump(t)
   return ok([{ text: 'Sunset request filed in the Approval Center. Nothing runs until you approve it.', tone: 'info' }])
