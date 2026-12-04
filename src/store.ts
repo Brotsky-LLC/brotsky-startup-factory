@@ -173,7 +173,7 @@ const api = createStore<State>()((set, get) => {
 
   return {
     // Data (replaced by StoreProvider before first render)
-    businesses: [], entities: [], opportunities: [], weeklyArchive: [], approvals: [], policies: [], experiments: [], agents: [], routines: [], clients: [], domains: [],
+    businesses: [], entities: [], portfolioProjects: [], opportunities: [], weeklyArchive: [], approvals: [], policies: [], experiments: [], agents: [], routines: [], clients: [], domains: [],
     playbooks: [], knowledge: [], integrations: [], mcpServers: [], activity: [], audit: [], auditLog: [], notes: [], remediations: [], runs: [], routineRuns: [],
     sharedCosts: [], templates: {}, history: {}, stageConfig: {}, relationships: [],
     pending: { businesses: [], entities: [], relationships: [], knowledge: [], sharedCosts: [] },
