@@ -2,9 +2,10 @@
 import { AGENTS, AI_CLIENTS } from '@/lib/live'
 import { type ClientId } from '@/data/control'
 import * as React from 'react'
-import { Sparkles, HelpCircle } from 'lucide-react'
+import { Sparkles, HelpCircle, Plug } from 'lucide-react'
 import { AUTONOMY, KIND_LABEL, STAGE_PHASE, type Autonomy, type EntityKind, type Health, type Stage } from '@/data/core'
 import { LOGO_PATHS } from '@/data/logo'
+import { PROVIDER_LOGO_PATHS } from '@/components/provider-logos'
 import { Badge, type BadgeVariant } from '@/components/kit/badge'
 import { Tooltip } from '@/components/kit/tooltip'
 import { cn } from '@/lib/utils'
@@ -167,10 +168,14 @@ export function Segmented<T extends string>({ value, onChange, options, classNam
   )
 }
 
-const CLIENT_TONE: Record<ClientId, string> = { claude: 'bg-primary-soft text-primary', 'claude-code': 'bg-primary-soft text-primary', chatgpt: 'bg-success-soft text-success', cursor: 'bg-info-soft text-info', grok: 'bg-muted text-foreground', other: 'bg-muted text-muted-foreground' }
 export function ClientMark({ id, size = 18 }: { id: ClientId; size?: number }) {
-  const c = AI_CLIENTS.find((x) => x.id === id)!
-  return <span className={cn('inline-flex shrink-0 items-center justify-center rounded font-mono font-medium', CLIENT_TONE[id])} style={{ width: size, height: size, fontSize: Math.max(8, size * 0.42) }} aria-hidden="true">{c.mark}</span>
+  const paths = id === 'other' ? null : PROVIDER_LOGO_PATHS[id]
+  if (!paths) return <span className="inline-flex shrink-0 items-center justify-center rounded bg-muted text-muted-foreground" style={{ width: size, height: size }} aria-hidden="true"><Plug style={{ width: size * 0.62, height: size * 0.62 }} /></span>
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} className="shrink-0 text-foreground" fill="currentColor" aria-hidden="true" focusable="false">
+      {paths.map((p, i) => <path key={i} d={p.d} fillRule={p.evenOdd ? 'evenodd' : undefined} clipRule={p.evenOdd ? 'evenodd' : undefined} fill={p.fill} />)}
+    </svg>
+  )
 }
 export function ClientBadge({ id, className }: { id: ClientId; className?: string }) {
   const c = AI_CLIENTS.find((x) => x.id === id)
