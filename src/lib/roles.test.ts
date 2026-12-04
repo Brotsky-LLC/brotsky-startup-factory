@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseAdmins, roleOf } from './roles'
+import { clientAccessOf, normalizeClientAccess, parseAdmins, roleOf } from './roles'
 
 const u = (o: Partial<Parameters<typeof roleOf>[0]> = {}) => ({ id: 'user_abc', verifiedEmails: ['me@example.com'], ...o })
 
@@ -26,4 +26,23 @@ test('public metadata role wins over the list', () => {
 test('an empty FACTORY_ADMINS counts as unset', () => {
   assert.equal(parseAdmins(''), null)
   assert.equal(parseAdmins(' , '), null)
+})
+
+test('a client stays a client whatever FACTORY_ADMINS says', () => {
+  const meta = { role: 'client', clientAccess: { businesses: ['acme'], sections: ['projects'] } }
+  assert.equal(roleOf(u({ publicMetadata: meta }), null), 'client')
+  assert.equal(roleOf(u({ publicMetadata: meta }), parseAdmins('me@example.com')), 'client')
+  assert.equal(roleOf(u({ publicMetadata: meta }), parseAdmins('user_abc')), 'client')
+})
+
+test('client grants are cleaned and fail closed', () => {
+  assert.deepEqual(clientAccessOf(undefined), { businesses: [], sections: [] })
+  assert.deepEqual(clientAccessOf({ clientAccess: 'everything' }), { businesses: [], sections: [] })
+  assert.deepEqual(clientAccessOf({ clientAccess: { businesses: 'acme', sections: ['metrics'] } }), { businesses: [], sections: ['metrics'] })
+  // Unknown sections are dropped, duplicates removed, and overview is always included.
+  assert.deepEqual(
+    clientAccessOf({ clientAccess: { businesses: ['acme', 'acme', 7, ''], sections: ['projects', 'settings', 'approvals', 'projects'] } }),
+    { businesses: ['acme'], sections: ['overview', 'projects'] },
+  )
+  assert.deepEqual(normalizeClientAccess({ businesses: ['a', 'b'], sections: ['overview', 'activity'] }), { businesses: ['a', 'b'], sections: ['overview', 'activity'] })
 })
