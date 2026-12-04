@@ -13,6 +13,7 @@ import { z } from 'zod/v4'
 import { db, type Tx } from '@/db'
 export type { Tx }
 import * as s from '@/db/schema'
+import { applyRoutineAction, isInvalid } from '@/server/routine-admin'
 import type { RunLog, RunTaskState } from '@/db/schema'
 import { PROJECT_STATUSES, STAGES, STAGE_PHASE, TAG_RECORD_KINDS, validReviewMilestoneDays, type Business, type ProjectSubject, type Stage, type TagRecordKind } from '@/data/core'
 import type { OppStatus } from '@/data/opportunities'
@@ -264,6 +265,14 @@ export async function decideApproval(t: Tx, id: string, status: Approval['status
     await notify(t, title, summary, 'knowledge-base', 'info')
     return ok([{ text: 'Approved. Review the manual sunset checklist in the Knowledge Base.', tone: 'success' }])
   }
+  // Routine changes requested over the MCP carry the exact change; approving applies it.
+  let actionResult: string | null = null
+  if (approving && a.action) {
+    try { actionResult = await applyRoutineAction(t, a.action) } catch (e) {
+      if (isInvalid(e)) return fail(`This change can no longer be applied: ${e.message}`)
+      throw e
+    }
+  }
   const modifiedAmount = status === 'modified' ? amount : undefined
   if (status === 'modified' && (modifiedAmount === undefined || !Number.isFinite(modifiedAmount) || modifiedAmount < 0)) return fail('Enter a valid approved amount.')
   const approvedBudget = modifiedAmount ?? requestedBudget
@@ -280,7 +289,7 @@ export async function decideApproval(t: Tx, id: string, status: Approval['status
   await logActivity(t, { agentId: 'founder', biz: a.biz, text: `${status === 'approved' ? 'Approved' : status === 'rejected' ? 'Rejected' : status === 'deferred' ? 'Deferred' : status === 'modified' ? 'Approved with changes' : status === 'pending' ? 'Reopened' : 'Asked for more information on'}: ${a.title}`, kind: 'founder' })
   await bump(t)
   if (!approving) return ok([{ text: `Recorded: ${status.replace('-', ' ')}`, tone: 'info' }])
-  const toasts: Toast[] = [{ text: 'Approved. The requesting agent has been notified.', tone: 'success' }]
+  const toasts: Toast[] = [{ text: actionResult ? `Approved. ${actionResult}` : 'Approved. The requesting agent has been notified.', tone: 'success' }]
   if (id === 'ap-lw-validation') {
     await t.update(s.opportunities).set({ status: 'approved' }).where(eq(s.opportunities.id, 'opp-leakwatch'))
     await updateBizRow(t, 'leakwatch', { stage: 'Validating', stageSince: new Date(), budget: 50, progress: 8, nextAction: 'Validation experiment is running', agentIds: ['research', 'content', 'marketing', 'sales', 'strategist', 'swe'] })

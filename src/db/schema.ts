@@ -17,6 +17,7 @@ import type { Claim, CriterionKey, OppStatus, WeeklyRecord } from '@/data/opport
 import type { Approval, ExpStatus, Integration, McpServer } from '@/data/misc'
 import type { Playbook, TaskDef } from '@/data/workflows'
 import type { ClientId, RoutineSpec, ToolMode } from '@/data/control'
+import type { RoutineAction } from '@/server/routine-admin'
 
 const created = () => timestamp({ withTimezone: true }).notNull().defaultNow()
 
@@ -234,6 +235,8 @@ export const approvals = pgTable('approvals', {
   simulated: boolean().notNull().default(false),
   /** Who filed it: 'seed', 'founder', 'engine' or an AI client id via MCP. */
   source: text().notNull().default('seed'),
+  /** The exact change this approval makes when approved (routine create, update or removal over the MCP). */
+  action: jsonb().$type<RoutineAction>(),
   createdAt: created(),
 })
 

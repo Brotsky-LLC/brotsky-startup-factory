@@ -122,6 +122,8 @@ Routines live in the factory. Each AI client gets one scheduled task that runs e
 
 A claim lasts the routine's `max_minutes` (45 by default) and every status update or allowed tool call renews it. A run with no activity past its claim is marked abandoned and the routine is due again. Failed or partial runs are retried within the hour, up to twice in a row. Routines still set up as their own scheduled tasks keep working.
 
+Any connected AI can also manage routines, with or without a run: `list_routines` and `get_routine` read them, and `propose_routine`, `propose_routine_change` and `propose_routine_removal` file an approval that carries the exact change. Nothing changes until the founder approves it in the Approval Center; approving applies that change (removing a built-in routine returns it to the template library). Company setup cannot be changed this way.
+
 ### What the MCP enforces
 
 - `start_run` returns `stop` or `go`. A `go` comes with a run id and the exact tools that run may use. Every other tool call except `check_in` needs that run id.
