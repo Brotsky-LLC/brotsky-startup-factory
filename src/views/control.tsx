@@ -19,6 +19,7 @@ import { canSchedule } from '@/data/clients'
 import { Code, ConnectInstructions, OtherName, SupportFacts } from '@/components/connect'
 import * as Act from '@/app/actions'
 import { useStore } from '@/store'
+import { InlineMarkdown, Markdown } from '@/components/markdown'
 import { describeCadence, parseSchedule } from '@/lib/cadence'
 import { buildRunnerPrompt } from '@/lib/routine-prompt'
 
@@ -457,8 +458,8 @@ function RunsAndCalls() {
             <div key={r.id} className="border-b border-border px-3.5 py-2.5 last:border-0">
               <div className="flex flex-wrap items-center gap-2 text-[12.5px]">{isClient(r.clientId) ? <ClientBadge id={r.clientId} /> : <span className="text-xs">{r.clientId}</span>}{r.accountId && <span>{accountName(r.accountId)}</span>}<span className="font-medium">{routineName(r.routineId)}</span>{r.status === 'running' ? <Badge variant={RUN_STATE[r.state ?? 'working'].variant}>{RUN_STATE[r.state ?? 'working'].label}</Badge> : r.outcome && OUTCOME[r.outcome] ? <Badge variant={OUTCOME[r.outcome].variant}>{OUTCOME[r.outcome].label}</Badge> : <Badge variant={r.status === 'finished' ? 'success' : 'danger'}>{r.status}</Badge>}{r.status === 'abandoned' && <Badge variant="danger">Abandoned</Badge>}<span className="font-mono text-[11px] text-muted-foreground">{r.id} · L{r.autonomy}</span><span className="ml-auto font-mono text-[11px] text-muted-foreground">{new Date(r.startedAt).toLocaleString()}</span></div>
               {r.status === 'running' && (r.blockedOn || r.currentStep) && <p className={cn('mt-1 text-[12px] leading-snug', r.state === 'blocked' && 'text-danger')}>{r.state === 'blocked' ? `Blocked: ${r.blockedOn}${r.needs ? ` · needs ${r.needs.replace('_', ' ')}` : ''}` : r.currentStep}{r.progress != null && ` · ${r.progress}%`}{r.statusAt && <span className="text-muted-foreground"> · updated {new Date(r.statusAt).toLocaleTimeString()}</span>}</p>}
-              {r.summary && <p className="mt-1 text-[12px] leading-snug">{r.summary}</p>}
-              {r.nextNote && <p className="mt-1 text-[11.5px] leading-snug text-muted-foreground">Note for next run: {r.nextNote}</p>}
+              {r.summary && <Markdown className="mt-1 text-[12px] leading-snug">{r.summary}</Markdown>}
+              {r.nextNote && <p className="mt-1 text-[11.5px] leading-snug text-muted-foreground">Note for next run: <InlineMarkdown>{r.nextNote}</InlineMarkdown></p>}
               <ul className="mt-1.5 space-y-0.5">{r.steps.map((st, i) => <li key={i} className={cn('flex gap-2 font-mono text-[11px]', st.kind === 'refused' ? 'text-danger' : 'text-muted-foreground')}>{st.kind === 'refused' ? <Ban className="mt-0.5 size-3 shrink-0" /> : <Check className="mt-0.5 size-3 shrink-0" />}<span>{st.text}</span></li>)}</ul>
             </div>))}</div>)}
       </Card>

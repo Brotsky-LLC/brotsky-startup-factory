@@ -19,6 +19,7 @@ import { CRITERIA, weighted, type Claim, type Opportunity } from '@/data/opportu
 import { bizCost } from '@/lib/metrics'
 import { cn, usd } from '@/lib/utils'
 import { useStore, VALIDATION_RESULT } from '@/store'
+import { InlineMarkdown } from '@/components/markdown'
 
 function H({ children }: { children: React.ReactNode }) { return <h3 className="label-caps mb-1.5 mt-4 first:mt-0">{children}</h3> }
 
@@ -30,7 +31,7 @@ function ClaimList({ claims }: { claims: Claim[] }) {
       {claims.map((c, i) => (
         <li key={i} className="flex items-start gap-2 text-[12.5px] leading-snug">
           <Badge variant={c.basis === 'evidence' ? 'success' : 'dashed'} className="mt-px shrink-0">{c.basis === 'evidence' ? 'Evidence' : 'Assumption'}</Badge>
-          <span>{c.text}{c.source && <span className="block text-[11px] text-muted-foreground">Source: {c.source}</span>}</span>
+          <span><InlineMarkdown>{c.text}</InlineMarkdown>{c.source && <span className="block text-[11px] text-muted-foreground">Source: {c.source}</span>}</span>
         </li>
       ))}
     </ul>
