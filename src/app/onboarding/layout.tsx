@@ -9,6 +9,6 @@ export const metadata = { title: 'Setup · Startup Factory' }
 export default async function OnboardingLayout({ children }: { children: React.ReactNode }) {
   await connection()
   await requireFounderPage()
-  const { snapshot, prefs, mcpUrl, publicMcpUrl, auth } = await loadShellProps()
-  return <StoreProvider snapshot={snapshot} prefs={prefs} mcpUrl={mcpUrl} publicMcpUrl={publicMcpUrl} auth={auth}>{children}<Toasts /></StoreProvider>
+  const { snapshot, prefs, mcpUrl, publicMcpUrl, auth, role } = await loadShellProps()
+  return <StoreProvider snapshot={snapshot} prefs={prefs} mcpUrl={mcpUrl} publicMcpUrl={publicMcpUrl} auth={auth} role={role}>{children}<Toasts /></StoreProvider>
 }

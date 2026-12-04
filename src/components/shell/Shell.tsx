@@ -102,7 +102,7 @@ export function BusinessSelector() {
 }
 
 export function Topbar() {
-  const { scenario, set, theme, notes, nav, emergencyStop, toggleEmergency, assistantOpen, simOpen, markNotesRead, settings } = useStore()
+  const { scenario, set, theme, notes, nav, emergencyStop, toggleEmergency, assistantOpen, simOpen, markNotesRead, settings, role } = useStore()
   const demo = settings.mode === 'demo'
   const unread = notes.filter((n) => !n.read).length
   const setTheme = (t: 'light' | 'dark') => set({ theme: t })
@@ -115,7 +115,7 @@ export function Topbar() {
       </button>
       <Button variant="ghost" size="icon-sm" className="sm:hidden" onClick={() => set({ paletteOpen: true })} aria-label="Search"><Search /></Button>
       <div className="ml-auto flex items-center gap-1.5">
-        {emergencyStop && <Button variant="destructive" size="sm" onClick={toggleEmergency}><OctagonX />Stopped. Resume</Button>}
+        {emergencyStop && (role === 'admin' ? <Button variant="destructive" size="sm" onClick={toggleEmergency}><OctagonX />Stopped. Resume</Button> : <Badge variant="danger"><OctagonX />Stopped</Badge>)}
         {demo && <Tooltip content="Actuals show only what a connected source can verify. The simulated scenario adds a labeled six-month base case.">
           <div className="hidden lg:block"><Segmented ariaLabel="Data scenario" value={scenario} onChange={(v) => set({ scenario: v })} options={[{ value: 'actual', label: 'Actuals' }, { value: 'sim', label: <><FlaskConical />Simulated scenario</> }]} /></div>
         </Tooltip>}
@@ -166,7 +166,7 @@ type PaletteGroup = { value: string; items: PaletteItem[] }
 
 /** ⌘K palette on coss ui's Command (Base UI Autocomplete) inside a coss CommandDialog. */
 export function CommandPalette() {
-  const { paletteOpen, set, nav, businesses, playbooks, theme, toggleEmergency, emergencyStop, simGo, simStep, scenario, settings } = useStore()
+  const { paletteOpen, set, nav, businesses, playbooks, theme, toggleEmergency, emergencyStop, simGo, simStep, scenario, settings, role } = useStore()
   const demo = settings.mode === 'demo'
   React.useEffect(() => {
     const h = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); set({ paletteOpen: !useStore.getState().paletteOpen }) } }
@@ -181,7 +181,7 @@ export function CommandPalette() {
       { id: 'a-scn', keywords: 'scenario simulated actuals', label: scenario === 'sim' ? 'Show actuals only' : 'Show the simulated six-month scenario', icon: <FlaskConical />, run: run(() => set({ scenario: scenario === 'sim' ? 'actual' : 'sim' })) }]),
       { id: 'a-theme', keywords: 'theme dark light mode', label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`, icon: theme === 'dark' ? <Sun /> : <Moon />, run: run(() => set({ theme: theme === 'dark' ? 'light' : 'dark' })) },
       { id: 'a-assist', keywords: 'ask the assistant', label: 'Ask the assistant', icon: <Sparkles />, run: run(() => set({ assistantOpen: true })) },
-      { id: 'a-stop', keywords: 'emergency stop halt agents release', label: emergencyStop ? 'Release emergency stop' : 'Emergency stop: halt all agents', icon: <OctagonX />, run: run(toggleEmergency) },
+      ...(role !== 'admin' ? [] : [{ id: 'a-stop', keywords: 'emergency stop halt agents release', label: emergencyStop ? 'Release emergency stop' : 'Emergency stop: halt all agents', icon: <OctagonX />, run: run(toggleEmergency) }]),
     ] },
     { value: 'Pages', items: ALL_NAV.map((n) => ({ id: `p-${n.id}`, keywords: n.label, label: n.label, icon: <n.icon />, run: run(() => nav(n.id)) })) },
     { value: 'Businesses', items: businesses.map((b) => ({ id: `b-${b.id}`, keywords: `${b.name} ${KIND_LABEL[b.kind]}`, label: b.name, icon: <BizMark biz={b} size={16} />, hint: KIND_LABEL[b.kind], run: run(() => nav('business', b.id)) })) },
