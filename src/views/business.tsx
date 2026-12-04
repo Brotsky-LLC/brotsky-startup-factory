@@ -5,6 +5,7 @@ import { Background, Controls, Handle, Position, ReactFlow, type Edge, type Node
 import { ArrowRight, Check, CircleDashed, ExternalLink, ImageUp, Pause, Pencil, Play, Plus, RotateCcw, Search, Target, X } from 'lucide-react'
 import { AgentChip, ClientBadge, AIBrief, AutonomyBadge, AutonomyPicker, BasisBadge, BizMark, BizName, DL, Empty, HealthDot, KindBadge, PageHeader, StageBadge, Stat, StatGrid, StatusDot } from '@/components/common'
 import { runProgress } from '@/components/Workflow'
+import { BusinessChecklist } from '@/components/business-checklist'
 import { RecordTags, TagFilter } from '@/components/record-tags'
 import { Badge, type BadgeVariant } from '@/components/kit/badge'
 import { Button, buttonVariants } from '@/components/kit/button'
@@ -344,6 +345,7 @@ function ExternalWorkspace({ entity }: { entity: EntityRow }) {
     <PageHeader title={entity.name} desc={entity.description}><KindBadge kind={entity.kind} /><ManageAsBusiness entity={entity} /><EngineeringWorkspaceLink businessId={entity.id} /></PageHeader>
     <div className="space-y-4">
       <RecordTags kind="external" id={entity.id} name={entity.name} />
+      <BusinessChecklist subject={{ id: entity.id, kind: 'external' }} />
       <ProjectsPanel subject={{ id: entity.id, kind: 'external' }} />
       {reviews.length > 0 && <Card><CardHeader><CardTitle>Weekly reviews</CardTitle></CardHeader><CardContent className="space-y-3">{reviews.map((doc) => <details key={doc.id} className="rounded-md border border-border p-3 text-xs"><summary className="cursor-pointer font-medium">{doc.title}</summary><Markdown className="mt-2">{doc.body}</Markdown></details>)}</CardContent></Card>}
     </div>
@@ -450,6 +452,7 @@ export function BusinessWorkspace() {
         <TabsContent value="Projects"><ProjectsPanel subject={{ id: b.id, kind: 'business' }} /></TabsContent>
 
         <TabsContent value="Overview">
+          {b.kind !== 'proposed' && <BusinessChecklist subject={{ id: b.id, kind: 'business' }} />}
           <div className="mb-3"><RecordTags kind="business" id={b.id} name={b.name} /></div>
           <StatGrid>
             <Stat label="MRR" value={sim && isCommercial(b) ? usd(simMrr(b)) : b.kind === 'internal' ? 'n/a' : b.revenueConnected ? usd(b.mrr) : '—'} basis={b.kind === 'internal' ? undefined : sim && isCommercial(b) ? 'sim' : b.revenueConnected ? 'actual' : 'unknown'} sub={b.kind === 'internal' ? 'Not a commercial product' : undefined} />
