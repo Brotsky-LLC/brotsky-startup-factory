@@ -153,6 +153,45 @@ test('github without a token: missing or private repositories are unavailable; e
   assert.match(limited.headline, /rate limit/)
 })
 
+test('github: an empty check-run list is "no checks reported", never passing, alone or mixed across repos', async () => {
+  clearGithubPublicCache()
+  const runs: Record<string, unknown[]> = {
+    'Brotsky-LLC/mentionmoth': [],
+    'Brotsky-LLC/green': [{ status: 'completed', conclusion: 'success' }],
+    'Brotsky-LLC/red': [{ status: 'completed', conclusion: 'failure' }],
+  }
+  const { f } = fakeFetch((u) => {
+    const repo = u.pathname.split('/').slice(2, 4).join('/')
+    if (u.pathname === `/repos/${repo}`) return json({ html_url: `https://github.com/${repo}`, default_branch: 'main', archived: false, pushed_at: '2026-12-02T20:01:20Z', private: false, visibility: 'public' })
+    if (u.pathname.endsWith('/pulls')) return json([])
+    if (u.pathname.endsWith('/check-runs')) return json({ total_count: runs[repo].length, check_runs: runs[repo] })
+    return json({ message: 'Not Found' }, 404)
+  })
+  // The production case: one public repository whose default branch reports no check runs.
+  const alone = await github(biz({ github: { repos: ['Brotsky-LLC/mentionmoth'] } }), ctx(f, {}))
+  assert.equal(alone.headline, '0 open PRs · no checks reported')
+  assert.doesNotMatch(alone.headline, /passing/)
+  assert.equal(alone.status, 'attention')
+  assert.ok(alone.details.some((d) => d.startsWith('Brotsky-LLC/mentionmoth:') && d.includes('no check runs reported')))
+  assert.match(alone.nextStep ?? '', /No check runs are reported on the default branch of Brotsky-LLC\/mentionmoth/)
+
+  // Verified passing stays ok.
+  const green = await github(biz({ github: { repos: ['Brotsky-LLC/green'] } }), ctx(f, {}))
+  assert.equal(green.headline, '0 open PRs · default branch checks passing')
+  assert.equal(green.status, 'ok')
+
+  // Mixed: passing in one, none in another is not "passing".
+  const mixed = await github(biz({ github: { repos: ['Brotsky-LLC/green', 'Brotsky-LLC/mentionmoth'] } }), ctx(f, {}))
+  assert.equal(mixed.headline, '0 open PRs · checks passing in 1 of 2 · no checks reported in 1 of 2')
+  assert.equal(mixed.status, 'attention')
+
+  // Failing still leads, and the unchecked repository is still named.
+  const all = await github(biz({ github: { repos: ['Brotsky-LLC/green', 'Brotsky-LLC/mentionmoth', 'Brotsky-LLC/red'] } }), ctx(f, {}))
+  assert.equal(all.headline, '0 open PRs · 1 repo failing checks · checks passing in 1 of 3 · no checks reported in 1 of 3')
+  assert.equal(all.status, 'attention')
+  assert.match(all.nextStep ?? '', /Brotsky-LLC\/red/)
+})
+
 /* ------------------------------------ Vercel ------------------------------------ */
 test('vercel: latest production deployment, failed deploys need attention', async () => {
   let state = 'READY'
