@@ -353,6 +353,9 @@ export const aiClients = pgTable('ai_clients', {
   schedule: text().notNull(),
   /** The founder's plan price, when entered. */
   fee: doublePrecision(),
+  /** Sign-in email and plan name of the default account, for the founder's own bookkeeping. */
+  email: text(),
+  plan: text(),
   defaultScope: text().notNull(),
   caveat: text().notNull(),
   /** Founder permission switch: may this client call the factory at all. */
@@ -366,6 +369,10 @@ export const aiClientAccounts = pgTable('ai_client_accounts', {
   id: text().primaryKey(),
   clientId: text().$type<ClientId>().notNull().references(() => aiClients.id),
   name: text().notNull(),
+  /** Sign-in email, plan name and monthly price, for the founder's own bookkeeping. */
+  email: text(),
+  plan: text(),
+  fee: doublePrecision(),
   connected: boolean().notNull().default(true),
   write: boolean().notNull().default(false),
   createdAt: created(),
