@@ -207,7 +207,13 @@ export const DOMAINS: DataDomain[] = [
 
 export const ALL_TOOLS = DOMAINS.flatMap((d) => d.tools.map((t) => ({ ...t, domain: d.name, domainId: d.id })))
 
-export interface RoutineSpec { tools: string[]; steps: string[]; writes: string; when: string }
+export interface RoutineSpec {
+  tools: string[]
+  steps: string[]
+  writes: string
+  when: string
+  subject?: import('./core').ProjectSubject
+}
 export const ROUTINE_SPEC: Record<string, RoutineSpec> = {
   'r-brief': {
     when: 'Every day at 7:00 AM', writes: 'One briefing in the knowledge base. Approval requests if it recommends spend.',
