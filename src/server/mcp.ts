@@ -225,9 +225,10 @@ const TOOLS: Record<string, Def> = {
       if (gate) refuse(gate)
       if (i.monthly_costs && !i.costs_basis) refuse('Label monthly_costs with costs_basis: actual or estimate.')
       const costs = i.monthly_costs ? { infra: 0, ai: 0, marketing: 0, tools: 0, ...i.monthly_costs } : null
+      const st = await settings(t)
       await t.insert(s.businesses).values({
         id, sortOrder: await Setup.nextSort(t, s.businesses), name: i.name, kind: i.kind, url: i.url ?? null, mark: Setup.initials(i.name), hue: Setup.hueOf(i.name),
-        tagline: i.tagline ?? '', description: i.description, ecosystemRole: '', stage: i.stage, progress: null, autonomy: 1, health: 'unknown', reviewClass: 'Experiment',
+        tagline: i.tagline ?? '', description: i.description, ecosystemRole: '', stage: i.stage, progress: null, autonomy: st?.defaultAutonomy ?? 2, health: 'unknown', reviewClass: 'Experiment',
         budget: i.budget ?? null, costs, costsBasis: costs ? i.costs_basis! : null, revenueConnected: false, mrr: null, customers: null, founderHours: i.founder_hours_per_week ?? null,
         agentIds: [], blockers: [], nextAction: i.next_action ?? '', ageDays: null, objectives: [], risks: [], growth: null, eng: null, sim: null, simulated: false, internalSavingsHrs: null,
         source: client.id, sourceRunId: run!.id, review: 'pending',
@@ -600,7 +601,7 @@ const TOOLS: Record<string, Def> = {
     async handle({ t }, i) {
       const q = `%${i.query.replace(/[%_]/g, '')}%`
       const match = i.query ? or(ilike(s.knowledge.title, q), ilike(s.knowledge.summary, q), ilike(s.knowledge.body, q), sql`${s.knowledge.tags}::text ilike ${q}`) : undefined
-      const rows = await t.select().from(s.knowledge).where(and(match, i.type ? eq(s.knowledge.type, i.type) : undefined)).orderBy(desc(s.knowledge.createdAt)).limit(i.limit)
+      const rows = await t.select().from(s.knowledge).where(and(eq(s.knowledge.review, 'accepted'), match, i.type ? eq(s.knowledge.type, i.type) : undefined)).orderBy(desc(s.knowledge.createdAt)).limit(i.limit)
       return { results: rows.map((k) => ({ id: k.id, title: k.title, type: k.type, business: k.biz, date: k.date, summary: k.summary, body: k.body, tags: k.tags, source: k.source })) }
     },
   }),

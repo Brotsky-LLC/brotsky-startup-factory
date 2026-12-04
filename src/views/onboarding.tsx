@@ -460,10 +460,6 @@ function RoutinesStep({ next }: { next: () => void }) {
   const adopted = routines.filter((r) => r.state === 'adopted').length
   const options = [{ value: '', label: 'Unassigned' }, ...clients.filter((c) => canSchedule(c.id)).map((c) => ({ value: c.id as string, label: c.name }))]
   const onDemand = clients.filter((c) => !canSchedule(c.id)).map((c) => c.name)
-  // Adopting uses the template's suggested client if it has a token, else the first connected client that can
-  // run scheduled work, else nothing: the routine starts unassigned rather than pointing at a client that is not set up.
-  const ready = clients.filter((c) => c.tokens.length && canSchedule(c.id)).map((c) => c.id)
-  const adoptClient = (id?: ClientId | null) => (id && ready.includes(id) ? id : ready[0] ?? null)
   return (
     <div className="flex flex-col gap-4">
       <p className="text-[13px] text-muted-foreground">Optional. Templates are starting points. Nothing runs until you adopt it, assign it to an AI client and schedule it in that client. You can adopt a routine now and assign a client later; it will not run until you do.</p>
@@ -472,11 +468,12 @@ function RoutinesStep({ next }: { next: () => void }) {
         <CardContent className="py-0"><ul className="divide-y divide-border">
           {routines.map((r) => (
             <li key={r.id} className="flex flex-wrap items-center gap-2 py-2.5 text-[12.5px]">
-              <Switch checked={r.state === 'adopted'} aria-label={`Adopt ${r.name}`} onCheckedChange={(on) => void call(A.setTemplateAction('routine', r.id, on, on ? adoptClient(r.clientId) : undefined))} />
+              <Switch checked={r.state === 'adopted'} aria-label={`Adopt ${r.name}`} onCheckedChange={(on) => void call(A.setTemplateAction('routine', r.id, on))} />
               <div className="min-w-0 flex-1">
                 <div className="font-medium">{r.name} {r.state === 'suggested' && <Badge variant="info">Suggested by {clientName(r.suggestedBy)}</Badge>}</div>
                 <div className="text-[12px] text-muted-foreground">{r.spec?.when ?? r.schedule} · runs as {role(r.agentId)} · writes: {r.spec?.writes ?? '—'}</div>
                 {r.state === 'adopted' && !r.clientId && <div className="text-[12px] text-warning">Unassigned: it will not run until you pick a client.</div>}
+                {r.state === 'adopted' && r.clientId && !clients.find((c) => c.id === r.clientId)?.tokens.length && <div className="text-[12px] text-warning">Connect {clientName(r.clientId)} before scheduling this routine.</div>}
               </div>
               <Select ariaLabel={`Client for ${r.name}`} value={r.clientId ?? ''} onChange={(c) => void call(A.setRoutineClientAction(r.id, (c || null) as ClientId | null))} options={options} />
               {r.state === 'suggested' && <Button size="xs" variant="ghost" onClick={() => void call(A.setTemplateAction('routine', r.id, false))}>Dismiss</Button>}
@@ -580,7 +577,8 @@ export function Onboarding() {
   const isReview = raw === 'review'
   const furthest = settings.onboardingStep
   const fallback = Math.min(furthest + 1, 7)
-  const step = isReview ? 4 : Math.max(1, Math.min(7, Number(raw) || fallback))
+  const requested = isReview ? 4 : raw === 'routines' ? 5 : Number(raw)
+  const step = Number.isInteger(requested) && requested >= 1 && requested <= 7 ? requested : fallback
   // The plaintext token lives only in this component's memory. It is never stored or sent back.
   const [token, setToken] = React.useState<Fresh>(null)
   const go = (s: number | 'review') => router.push(`/onboarding?step=${s}`)

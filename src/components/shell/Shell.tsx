@@ -155,7 +155,7 @@ export function Topbar() {
           </PopoverContent>
         </Popover>
         <Tooltip content={theme === 'dark' ? 'Switch to light' : 'Switch to dark'}><Button variant="ghost" size="icon-sm" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} aria-label="Toggle theme">{theme === 'dark' ? <Sun /> : <Moon />}</Button></Tooltip>
-        <Button variant={assistantOpen ? 'secondary' : 'outline'} size="sm" onClick={() => set({ assistantOpen: !assistantOpen })} aria-pressed={assistantOpen}><Sparkles /><span className="hidden sm:inline">Assistant</span></Button>
+        <Button variant={assistantOpen ? 'secondary' : 'outline'} size="sm" onClick={() => set({ assistantOpen: !assistantOpen })} aria-label="Assistant" aria-pressed={assistantOpen}><Sparkles /><span className="hidden sm:inline">Assistant</span></Button>
       </div>
     </header>
   )

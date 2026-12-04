@@ -200,7 +200,7 @@ export async function tick(t: Tx, minGapMs = 600) {
 export function stageGate(b: Pick<Business, 'name' | 'kind' | 'customers'>, stage: Stage): string | null {
   const idx = STAGES.indexOf(stage)
   if (idx < 0) return `${stage} is not a pipeline stage.`
-  const needsRevenue = idx >= STAGES.indexOf('Revenue Generating') && STAGE_PHASE[stage] === 'grow' && stage !== 'Autonomous Operations'
+  const needsRevenue = idx >= STAGES.indexOf('Revenue Generating') && STAGE_PHASE[stage] === 'grow' && (stage !== 'Autonomous Operations' || b.kind === 'owned')
   if (needsRevenue && !(b.customers && b.customers > 0)) return `${b.name} cannot move to ${stage}. That stage needs a verified paying customer, and none is on record.`
   if (b.kind === 'proposed' && STAGE_PHASE[stage] !== 'create' && STAGE_PHASE[stage] !== 'end') return `${b.name} is unvalidated. Approve validation and launch before moving it past Awaiting Approval.`
   return null
@@ -290,6 +290,7 @@ export async function launchBusiness(t: Tx, bizId: string) {
 
 export async function launchBusinessAction(t: Tx, bizId: string): Promise<Result> {
   const st = await settingsRow(t)
+  if (st.mode !== 'demo') return fail('Simulated launches are available in demo mode.')
   if (st.emergencyStop) return fail('Emergency stop is on. Turn it off before starting new work.', 'danger')
   await launchBusiness(t, bizId)
   await audit(t, { actor: 'founder', kind: 'decision', text: `Founder started the simulated launch of ${bizId}` })
@@ -403,8 +404,9 @@ export async function updateRoutine(t: Tx, id: string, p: Partial<Omit<Routine, 
 
 export async function addRoutine(t: Tx): Promise<Result<string>> {
   const id = uid('r')
+  const { defaultAutonomy } = await settingsRow(t)
   const [maxSort] = await t.select({ m: sql<number>`coalesce(max(${s.routines.sortOrder}), 0)::int` }).from(s.routines)
-  await t.insert(s.routines).values({ id, sortOrder: maxSort.m + 1, name: 'New automation', schedule: 'Every day, 9:00 AM', trigger: 'Schedule', condition: 'Always', agentId: 'ops', budget: 1, autonomy: 2, enabled: false, lastRun: 'Never', nextRun: 'When enabled', notify: 'Briefing', scope: 'Portfolio', clientId: null, setupDone: false, spec: null })
+  await t.insert(s.routines).values({ id, sortOrder: maxSort.m + 1, name: 'New automation', schedule: 'Every day, 9:00 AM', trigger: 'Schedule', condition: 'Always', agentId: 'ops', budget: 1, autonomy: defaultAutonomy, enabled: false, lastRun: 'Never', nextRun: 'When enabled', notify: 'Briefing', scope: 'Portfolio', clientId: null, setupDone: false, spec: null })
   await bump(t)
   return ok([], id)
 }
@@ -496,6 +498,7 @@ export async function executePlaybook(t: Tx, pbId: string, bizId: string): Promi
   const [pb] = await t.select().from(s.playbooks).where(eq(s.playbooks.id, pbId))
   if (!pb) return { ok: false, toasts: [] }
   const st = await settingsRow(t)
+  if (st.mode !== 'demo') return fail('Simulated playbook runs are available in demo mode.')
   if (st.emergencyStop) return fail('Emergency stop is on. Turn it off before starting new work.', 'danger')
   const biz = await getBiz(t, bizId)
   await startRun(t, newRun('playbook', bizId, `${pb.name} · ${biz?.name ?? 'Portfolio'}`, pb.steps, await clock(t), { playbookId: pbId }))
