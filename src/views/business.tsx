@@ -2,12 +2,12 @@
 import { OTHER_ENTITIES, REVIEW_MILESTONES } from '@/lib/live'
 import * as React from 'react'
 import { Background, Controls, Handle, Position, ReactFlow, type Edge, type Node, type NodeProps } from '@xyflow/react'
-import { ArrowRight, Check, CircleDashed, ExternalLink, Pause, Play, Plus, Target, X } from 'lucide-react'
+import { ArrowRight, Check, CircleDashed, ExternalLink, Pause, Pencil, Play, Plus, Search, Target, X } from 'lucide-react'
 import { AgentChip, ClientBadge, AIBrief, AutonomyBadge, AutonomyPicker, BasisBadge, BizMark, BizName, DL, Empty, HealthDot, KindBadge, PageHeader, StageBadge, Stat, StatGrid, StatusDot } from '@/components/common'
 import { runProgress } from '@/components/Workflow'
 import { RecordTags, TagFilter } from '@/components/record-tags'
-import { Badge } from '@/components/kit/badge'
-import { Button } from '@/components/kit/button'
+import { Badge, type BadgeVariant } from '@/components/kit/badge'
+import { Button, buttonVariants } from '@/components/kit/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/kit/card'
 import { Dialog, DialogBody, DialogDescription, DialogFooter, DialogHeader, DialogTitle, SheetContent } from '@/components/kit/dialog'
 import { Field, Input, Textarea } from '@/components/kit/input'
@@ -126,15 +126,43 @@ function managerBrief(b: Business, exps: number, demo: boolean) {
 }
 type PortfolioProject = Snapshot['portfolioProjects'][number]
 const newProject = { name: '', description: '', status: 'Planned' as ProjectStatus, nextAction: '', url: '' }
+/** Most urgent first, so blocked work and its next action lead the list. */
+const STATUS_ORDER: ProjectStatus[] = ['Blocked', 'Active', 'Planned', 'Done', 'Archived']
+const OPEN_STATUSES: ProjectStatus[] = ['Blocked', 'Active', 'Planned']
+const STATUS_TONE: Record<ProjectStatus, BadgeVariant> = { Blocked: 'warning', Active: 'info', Planned: 'default', Done: 'success', Archived: 'outline' }
+type StatusFilter = 'open' | 'all' | ProjectStatus
+const UNTAGGED = '\u0000untagged'
 
 function ProjectsPanel({ subject }: { subject: ProjectSubject }) {
   const { portfolioProjects, recordTags, call } = useStore()
   const projects = portfolioProjects.filter((p) => subject.kind === 'business' ? p.businessId === subject.id : p.entityId === subject.id)
+  const [query, setQuery] = React.useState('')
+  const search = React.useDeferredValue(query)
+  const [status, setStatus] = React.useState<StatusFilter>('open')
   const [tag, setTag] = React.useState('')
-  const visibleProjects = tag ? projects.filter((p) => recordTags[`project:${p.id}`]?.includes(tag)) : projects
   const [editor, setEditor] = React.useState<{ id: string | null; values: typeof newProject } | null>(null)
   const [saving, startSaving] = React.useTransition()
   const statusId = React.useId()
+  const formId = React.useId()
+
+  const tagsOf = (p: PortfolioProject) => recordTags[`project:${p.id}`] ?? []
+  const terms = search.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const matchesText = (p: PortfolioProject) => !terms.length || terms.every((term) => `${p.name}\n${p.description}\n${p.nextAction}\n${tagsOf(p).join('\n')}`.toLowerCase().includes(term))
+  const matchesTag = (p: PortfolioProject) => !tag || (tag === UNTAGGED ? !tagsOf(p).length : tagsOf(p).includes(tag))
+  const inStatus = (filter: StatusFilter, p: PortfolioProject) => filter === 'all' || (filter === 'open' ? OPEN_STATUSES.includes(p.status) : p.status === filter)
+  // Each facet counts what the other filters leave, so every number shows what a click would give.
+  const forStatus = projects.filter((p) => matchesText(p) && matchesTag(p))
+  const forTags = projects.filter((p) => matchesText(p) && inStatus(status, p))
+  const visible = forStatus.filter((p) => inStatus(status, p))
+  const groups = STATUS_ORDER.map((s) => ({ status: s, items: visible.filter((p) => p.status === s) })).filter((g) => g.items.length)
+  const tagCounts = new Map<string, number>()
+  for (const p of forTags) for (const t of tagsOf(p)) tagCounts.set(t, (tagCounts.get(t) ?? 0) + 1)
+  const allTags = [...new Set(projects.flatMap(tagsOf))].sort((a, b) => a.localeCompare(b))
+  const untagged = forTags.filter((p) => !tagsOf(p).length).length
+  const filtered = !!query.trim() || !!tag || status !== 'open'
+  const openCount = projects.filter((p) => OPEN_STATUSES.includes(p.status)).length
+
+  function clearFilters() { setQuery(''); setTag(''); setStatus('open') }
 
   function edit(project?: PortfolioProject) {
     const values = project ? { name: project.name, description: project.description, status: project.status, nextAction: project.nextAction, url: project.url ?? '' } : newProject
@@ -145,39 +173,102 @@ function ProjectsPanel({ subject }: { subject: ProjectSubject }) {
     setEditor((current) => current && { ...current, values: { ...current.values, [key]: value } })
   }
 
+  const statusChips: { value: StatusFilter; label: string }[] = [{ value: 'open', label: 'Open' }, ...STATUS_ORDER.map((s) => ({ value: s, label: s })), { value: 'all', label: 'All' }]
+
   return <Card>
-    <CardHeader><CardTitle>Projects</CardTitle><div className="flex items-center gap-2"><TagFilter tags={projects.flatMap((p) => recordTags[`project:${p.id}`] ?? [])} value={tag} onChange={setTag} /><Button size="xs" onClick={() => edit()}><Plus />New project</Button></div></CardHeader>
-    {visibleProjects.length ? <Table>
-      <THead><TR><TH>Project</TH><TH>Status</TH><TH>Next action</TH><TH /></TR></THead>
-      <TBody>{visibleProjects.map((p) => <TR key={p.id}>
-        <TD><span className="font-medium">{p.name}</span>{p.description && <p className="mt-1 max-w-prose text-xs text-muted-foreground">{p.description}</p>}{p.url && <a href={p.url} target="_blank" rel="noreferrer" className="mt-1 inline-flex items-center gap-1 text-xs text-primary hover:underline">Open source link<ExternalLink className="size-3" /></a>}</TD>
-        <TD><Badge variant={p.status === 'Blocked' ? 'warning' : p.status === 'Active' ? 'info' : p.status === 'Done' ? 'success' : 'default'}>{p.status}</Badge></TD>
-        <TD className="text-xs">{p.nextAction || '—'}</TD>
-        <TD><div className="space-y-1"><Button size="xs" variant="outline" aria-label={`Edit ${p.name}`} onClick={() => edit(p)}>Edit</Button><RecordTags kind="project" id={p.id} name={p.name} /></div></TD>
-      </TR>)}</TBody>
-    </Table> : <CardContent>{tag ? <Empty title="No projects match this tag">Choose another tag to see more projects.</Empty> : <Empty title="No projects yet">Track an integration, initiative or other focus here.</Empty>}</CardContent>}
+    <CardHeader>
+      <CardTitle>Projects<span className="font-normal text-muted-foreground">{projects.length ? `${openCount} open · ${projects.length} total` : ''}</span></CardTitle>
+      <Button size="xs" onClick={() => edit()}><Plus />New project</Button>
+    </CardHeader>
+    {projects.length > 0 && <div className="sticky top-0 z-10 space-y-2 border-b border-border bg-card/95 px-3.5 py-2 backdrop-blur supports-[backdrop-filter]:bg-card/85">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-0 flex-1 basis-56">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Input type="search" aria-label="Search projects" placeholder="Search projects" className="h-8 pl-8" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') setQuery('') }} />
+        </div>
+        {(allTags.length > 0 || tag) && <Select ariaLabel="Filter by tag" value={tag} onChange={setTag} className="max-w-[14rem]" options={[
+          { value: '', label: 'All tags' },
+          ...[...new Set([...allTags, ...(tag && tag !== UNTAGGED ? [tag] : [])])].map((t) => ({ value: t, label: `${t} · ${tagCounts.get(t) ?? 0}` })),
+          { value: UNTAGGED, label: `Untagged · ${untagged}` },
+        ]} />}
+      </div>
+      <div className="flex items-center gap-2">
+        <div role="group" aria-label="Filter by status" className="scroll-thin -mx-1 flex min-w-0 flex-1 gap-1 overflow-x-auto px-1 pb-0.5">
+          {statusChips.map((chip) => {
+            const count = forStatus.filter((p) => inStatus(chip.value, p)).length
+            const active = status === chip.value
+            return <button key={chip.value} type="button" aria-pressed={active} onClick={() => setStatus(chip.value)} className={cn('inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none', active ? 'border-foreground bg-foreground text-background' : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground', !count && !active && 'opacity-55')}>
+              {chip.label}<span className={cn('tabular-nums', active ? 'opacity-80' : 'text-muted-foreground')}>{count}</span>
+            </button>
+          })}
+        </div>
+      </div>
+      <div className="flex min-h-5 flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11.5px] text-muted-foreground" aria-live="polite">
+        <span>Showing <span className="font-medium text-foreground tabular-nums">{visible.length}</span> of {projects.length} projects{terms.length ? <> matching <span className="font-medium text-foreground">“{search.trim()}”</span></> : null}</span>
+        {filtered && <button type="button" className="font-medium text-primary hover:underline" onClick={clearFilters}>Clear filters</button>}
+      </div>
+    </div>}
+    {groups.length ? <ul aria-label="Projects">{groups.map((group) => <li key={group.status}>
+      <div className="flex items-center gap-2 border-b border-border bg-subtle px-3.5 py-1.5">
+        <Badge variant={STATUS_TONE[group.status]}>{group.status}</Badge><span className="text-[11px] text-muted-foreground tabular-nums">{group.items.length}</span>
+      </div>
+      <ul className="divide-y divide-border border-b border-border">{group.items.map((p) => <ProjectRow key={p.id} project={p} tags={tagsOf(p)} activeTag={tag} onTag={setTag} onEdit={() => edit(p)} />)}</ul>
+    </li>)}</ul>
+      : <CardContent>{!projects.length ? <Empty title="No projects yet">Track an integration, initiative or other focus here.</Empty>
+        : <Empty title={status === 'open' && !query.trim() && !tag ? 'No open projects' : 'No projects match these filters'}><Button size="xs" variant="outline" className="mt-1" onClick={() => { clearFilters(); if (!openCount) setStatus('all') }}>Show all {projects.length} projects</Button></Empty>}</CardContent>}
     <Dialog open={!!editor} onOpenChange={(open) => { if (!open && !saving) setEditor(null) }}>
-      {editor && <SheetContent className="w-full max-w-lg">
-        <form className="flex min-h-0 flex-1 flex-col" onSubmit={(event) => {
-          event.preventDefault()
-          startSaving(async () => {
-            const result = await call(savePortfolioProjectAction(subject, editor.id, editor.values))
-            if (result?.ok) setEditor(null)
-          })
-        }}>
-          <DialogHeader><DialogTitle>{editor.id ? 'Edit project' : 'New project'}</DialogTitle><DialogDescription>Track the scope, status and next action.</DialogDescription></DialogHeader>
-          <DialogBody className="space-y-3">
+      {editor && <SheetContent className="flex w-full max-w-lg flex-col">
+        <DialogHeader><DialogTitle>{editor.id ? 'Edit project' : 'New project'}</DialogTitle><DialogDescription>Track the scope, status and next action.</DialogDescription></DialogHeader>
+        <DialogBody className="space-y-3">
+          <form id={formId} className="space-y-3" onSubmit={(event) => {
+            event.preventDefault()
+            startSaving(async () => {
+              const result = await call(savePortfolioProjectAction(subject, editor.id, editor.values))
+              if (result?.ok) setEditor(null)
+            })
+          }}>
             <Field label="Project name"><Input required maxLength={100} value={editor.values.name} onChange={(e) => update('name', e.target.value)} /></Field>
             <Field label="Description"><Textarea maxLength={1000} value={editor.values.description} onChange={(e) => update('description', e.target.value)} /></Field>
             <Field label="Status" htmlFor={statusId}><Select id={statusId} value={editor.values.status} onChange={(v) => update('status', v as ProjectStatus)} options={PROJECT_STATUSES.map((status) => ({ value: status, label: status }))} /></Field>
             <Field label="Next action"><Textarea maxLength={400} value={editor.values.nextAction} onChange={(e) => update('nextAction', e.target.value)} /></Field>
             <Field label="Source link"><Input type="url" value={editor.values.url} onChange={(e) => update('url', e.target.value)} /></Field>
-          </DialogBody>
-          <DialogFooter><Button type="button" variant="outline" disabled={saving} onClick={() => setEditor(null)}>Cancel</Button><Button type="submit" disabled={saving}>Save project</Button></DialogFooter>
-        </form>
+          </form>
+          {/* Tags save on their own, so this sits outside the project form. */}
+          <div className="space-y-1.5">
+            <p className="text-xs font-medium">Tags</p>
+            {editor.id ? <RecordTags kind="project" id={editor.id} name={editor.values.name || 'this project'} /> : <p className="text-xs text-muted-foreground">Save the project first, then add tags.</p>}
+          </div>
+        </DialogBody>
+        <DialogFooter><Button type="button" variant="outline" disabled={saving} onClick={() => setEditor(null)}>Cancel</Button><Button type="submit" form={formId} disabled={saving}>Save project</Button></DialogFooter>
       </SheetContent>}
     </Dialog>
   </Card>
+}
+
+function ProjectRow({ project: p, tags, activeTag, onTag, onEdit }: { project: PortfolioProject; tags: string[]; activeTag: string; onTag: (tag: string) => void; onEdit: () => void }) {
+  const closed = p.status === 'Done' || p.status === 'Archived'
+  const tone = !p.nextAction ? 'none' : closed ? 'closed' : p.status === 'Blocked' ? 'blocked' : 'open'
+  // Phones: title, next action, tags. Wider screens: title and tags beside the next action.
+  return <li className="grid grid-cols-[minmax(0,1fr)_3.5rem] gap-x-3 gap-y-1.5 px-3.5 py-2.5 [grid-template-areas:'title_actions'_'next_next'_'tags_tags'] hover:bg-subtle/60 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_3.5rem] md:[grid-template-areas:'title_next_actions'_'tags_next_actions']">
+    <div className="min-w-0 [grid-area:title]">
+      <button type="button" onClick={onEdit} className={cn('text-left text-[13px] leading-snug font-semibold hover:underline focus-visible:underline focus-visible:outline-none', closed && 'text-muted-foreground')}>{p.name}</button>
+      {p.description && <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground md:line-clamp-1" title={p.description}>{p.description}</p>}
+    </div>
+    <div className={cn('flex min-w-0 items-start gap-1.5 self-start rounded-md border-l-2 px-2 py-1.5 text-xs [grid-area:next]', {
+      none: 'border-border text-muted-foreground italic', closed: 'border-border bg-muted/50 text-muted-foreground',
+      blocked: 'border-warning bg-warning-soft text-foreground', open: 'border-primary bg-primary-soft/60 text-foreground',
+    }[tone])}>
+      <ArrowRight className={cn('mt-px size-3.5 shrink-0', { none: 'text-muted-foreground', closed: 'text-muted-foreground', blocked: 'text-warning', open: 'text-primary' }[tone])} />
+      <span className="min-w-0"><span className="sr-only">Next action: </span><span className="line-clamp-3">{p.nextAction || 'No next action set'}</span></span>
+    </div>
+    {tags.length > 0 && <div className="flex flex-wrap gap-1 [grid-area:tags]">{tags.map((t) => <button key={t} type="button" aria-pressed={t === activeTag} aria-label={`Filter by tag ${t}`} onClick={() => onTag(t === activeTag ? '' : t)} className="rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+      <Badge variant={t === activeTag ? 'primary' : 'outline'} className="hover:border-border-strong hover:text-foreground">{t}</Badge>
+    </button>)}</div>}
+    <div className="flex items-start justify-end gap-0.5 [grid-area:actions]">
+      {p.url && <a href={p.url} target="_blank" rel="noreferrer" aria-label={`Open source link for ${p.name}`} title="Open source link" className={cn(buttonVariants({ size: 'icon-xs', variant: 'ghost' }), 'text-muted-foreground hover:text-foreground')}><ExternalLink /></a>}
+      <Button size="icon-xs" variant="ghost" aria-label={`Edit ${p.name}`} title="Edit project" className="text-muted-foreground hover:text-foreground" onClick={onEdit}><Pencil /></Button>
+    </div>
+  </li>
 }
 
 function ExternalWorkspace({ entity }: { entity: EntityRow }) {
