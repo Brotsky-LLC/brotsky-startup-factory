@@ -81,6 +81,15 @@ Without both keys the app fails closed: every page answers `503` with an explana
 
 The signed-in user's Clerk ID is recorded in the audit log for every founder action and on records entered by hand.
 
+### Admins and members
+
+Admins can do everything. Members can work in the app but cannot change settings, guardrails or approval policies, connect or change AI clients and tokens, decide approvals, use the emergency stop, or accept and delete AI-created records. The server enforces this; the UI hides those controls from members and shows the role under the user's name.
+
+- List admins in `FACTORY_ADMINS`, comma-separated: verified email addresses or Clerk user IDs.
+- Or set a user's **public metadata** in the Clerk dashboard to `{"role": "admin"}` (or `{"role": "member"}`). Metadata wins over the list.
+- While `FACTORY_ADMINS` is unset, every signed-in user is an admin, so a one-person factory needs nothing. Set it before you invite anyone.
+- With `FACTORY_AUTH=off` the local user is an admin.
+
 ## Onboarding
 
 1. **Company.** Your company name and your name. These are the only place the app gets them from.
@@ -136,7 +145,7 @@ Any connected AI can also manage routines, with or without a run: `list_routines
 
 ## Prompt this spot
 
-Press ⌘/Ctrl + Shift + P (or click the launcher in the corner) to open [Prompt this spot](https://www.npmjs.com/package/@brotskyllc/prompt-this-spot). Click the parts of the page you want changed, describe the change, and copy the prompt or send it straight to Claude Code. The prompt names this repository, the page and each element you picked.
+Admins can press ⌘/Ctrl + Shift + P (or click the launcher in the corner) to open [Prompt this spot](https://www.npmjs.com/package/@brotskyllc/prompt-this-spot). Click the parts of the page you want changed, describe the change, and copy the prompt or send it straight to Claude Code. The prompt names this repository, the page and each element you picked.
 
 Screenshots of each pick are stored in a Vercel Blob store through `/api/prompt-this-spot/screenshot`. Connect one to the Vercel project (it sets `BLOB_READ_WRITE_TOKEN`). Without it, untick "Capture screenshots" in the drawer and prompts carry DOM detail only.
 
