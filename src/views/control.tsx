@@ -19,6 +19,7 @@ import { canSchedule } from '@/data/clients'
 import { Code, ConnectInstructions, OtherName, SupportFacts } from '@/components/connect'
 import * as Act from '@/app/actions'
 import { useStore } from '@/store'
+import { Markdown } from '@/components/markdown'
 
 const MODE: Record<ToolMode | 'check', { label: string; variant: 'default' | 'info' | 'primary' | 'warning' | 'outline'; icon: React.ComponentType<{ className?: string }> }> = {
   read: { label: 'Read', variant: 'info', icon: Eye },
@@ -421,7 +422,7 @@ function RunsAndCalls() {
           <div className="max-h-[560px] overflow-y-auto">{routineRuns.map((r) => (
             <div key={r.id} className="border-b border-border px-3.5 py-2.5 last:border-0">
               <div className="flex flex-wrap items-center gap-2 text-[12.5px]">{isClient(r.clientId) ? <ClientBadge id={r.clientId} /> : <span className="text-xs">{r.clientId}</span>}{r.accountId && <span>{accountName(r.accountId)}</span>}<span className="font-medium">{routineName(r.routineId)}</span><Badge variant={r.status === 'finished' ? 'success' : r.status === 'stopped' ? 'danger' : 'info'}>{r.status}</Badge><span className="font-mono text-[11px] text-muted-foreground">{r.id} · L{r.autonomy}</span><span className="ml-auto font-mono text-[11px] text-muted-foreground">{new Date(r.startedAt).toLocaleString()}</span></div>
-              {r.summary && <p className="mt-1 text-[12px] leading-snug">{r.summary}</p>}
+              {r.summary && <Markdown className="mt-1 text-[12px] leading-snug">{r.summary}</Markdown>}
               <ul className="mt-1.5 space-y-0.5">{r.steps.map((st, i) => <li key={i} className={cn('flex gap-2 font-mono text-[11px]', st.kind === 'refused' ? 'text-danger' : 'text-muted-foreground')}>{st.kind === 'refused' ? <Ban className="mt-0.5 size-3 shrink-0" /> : <Check className="mt-0.5 size-3 shrink-0" />}<span>{st.text}</span></li>)}</ul>
             </div>))}</div>)}
       </Card>

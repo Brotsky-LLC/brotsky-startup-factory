@@ -25,6 +25,7 @@ import { cn, usd } from '@/lib/utils'
 import { useStore } from '@/store'
 import { ActivityFeed, BusinessTable, RevenueCell, SourceBadge, useDemo } from './command'
 import { EngineeringPanel, EngineeringWorkspaceLink, FinancePanel, GrowthPanel, MarketingPanel } from './operate'
+import { InlineMarkdown, Markdown } from '@/components/markdown'
 
 const CLASS_INFO: Record<ReviewClass, { desc: string; variant: 'success' | 'info' | 'dashed' | 'danger' }> = {
   Growth: { desc: 'Demonstrated demand and potential for additional investment.', variant: 'success' },
@@ -322,7 +323,7 @@ function ExternalWorkspace({ entity }: { entity: EntityRow }) {
     <div className="space-y-4">
       <RecordTags kind="external" id={entity.id} name={entity.name} />
       <ProjectsPanel subject={{ id: entity.id, kind: 'external' }} />
-      {reviews.length > 0 && <Card><CardHeader><CardTitle>Weekly reviews</CardTitle></CardHeader><CardContent className="space-y-3">{reviews.map((doc) => <details key={doc.id} className="rounded-md border border-border p-3 text-xs"><summary className="cursor-pointer font-medium">{doc.title}</summary><p className="mt-2 whitespace-pre-wrap">{doc.body}</p></details>)}</CardContent></Card>}
+      {reviews.length > 0 && <Card><CardHeader><CardTitle>Weekly reviews</CardTitle></CardHeader><CardContent className="space-y-3">{reviews.map((doc) => <details key={doc.id} className="rounded-md border border-border p-3 text-xs"><summary className="cursor-pointer font-medium">{doc.title}</summary><Markdown className="mt-2">{doc.body}</Markdown></details>)}</CardContent></Card>}
     </div>
   </>
 }
@@ -360,7 +361,7 @@ export function BusinessWorkspace() {
           <BizMark biz={b} size={44} />
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2"><h1 className="text-[26px] leading-none">{b.name}</h1><KindBadge kind={b.kind} simulated={b.simulated} /><StageBadge stage={b.stage} /></div>
-            <p className="mt-1.5 max-w-[80ch] text-[12.5px] text-muted-foreground">{b.description}</p>
+            <Markdown className="mt-1.5 max-w-[80ch] text-[12.5px] text-muted-foreground">{b.description}</Markdown>
             <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">{b.url && <a href={b.url} target="_blank" rel="noreferrer" className="flex items-center gap-1 hover:text-foreground">{b.url.replace('https://', '')}<ExternalLink className="size-3" /></a>}<HealthDot health={b.health} /><span>{b.daysInStage} day{b.daysInStage === 1 ? '' : 's'} in stage</span><span>Category: {b.reviewClass}</span>{!demo && <SourceBadge source={b.source} runId={b.sourceRunId} />}</div>
           </div>
         </div>
@@ -462,7 +463,7 @@ export function BusinessWorkspace() {
           </div>
         </TabsContent>
 
-        <TabsContent value="Knowledge">{docs.length === 0 ? <Empty title="No knowledge recorded for this business yet">Experiment results, decisions and lessons appear here as agents and playbooks record them.<br /><button className="mt-2 text-primary hover:underline" onClick={() => nav('knowledge-base')}>Open the shared knowledge base</button></Empty> : <Card>{docs.map((d) => <button key={d.id} onClick={() => { set({ focusNodeId: d.id }); nav('knowledge-base') }} className="block w-full border-b border-border px-3.5 py-2.5 text-left last:border-0 hover:bg-subtle"><div className="flex items-center gap-2 text-[12.5px] font-medium">{d.title}<Badge variant="outline">{d.type}</Badge></div><p className="text-xs text-muted-foreground">{d.summary}</p></button>)}</Card>}</TabsContent>
+        <TabsContent value="Knowledge">{docs.length === 0 ? <Empty title="No knowledge recorded for this business yet">Experiment results, decisions and lessons appear here as agents and playbooks record them.<br /><button className="mt-2 text-primary hover:underline" onClick={() => nav('knowledge-base')}>Open the shared knowledge base</button></Empty> : <Card>{docs.map((d) => <button key={d.id} onClick={() => { set({ focusNodeId: d.id }); nav('knowledge-base') }} className="block w-full border-b border-border px-3.5 py-2.5 text-left last:border-0 hover:bg-subtle"><div className="flex items-center gap-2 text-[12.5px] font-medium">{d.title}<Badge variant="outline">{d.type}</Badge></div><p className="text-xs text-muted-foreground"><InlineMarkdown>{d.summary}</InlineMarkdown></p></button>)}</Card>}</TabsContent>
         <TabsContent value="Activity"><Card><ActivityFeed bizId={b.id} /></Card></TabsContent>
 
         <TabsContent value="Settings">

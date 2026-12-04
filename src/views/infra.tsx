@@ -24,6 +24,7 @@ import type { Playbook, TaskDef } from '@/data/workflows'
 import { autonomyScore, hasHistory } from '@/lib/metrics'
 import { cn, uid, usd } from '@/lib/utils'
 import { useStore } from '@/store'
+import { InlineMarkdown, Markdown } from '@/components/markdown'
 
 /* ---------------------------------- Ecosystem ---------------------------------- */
 type RelType = 'ownership' | 'infrastructure' | 'data' | 'marketing' | 'external'
@@ -130,7 +131,7 @@ export function Ecosystem() {
           {ent ? <>
             <CardHeader><div className="flex items-center gap-2"><BizMark biz={ent} size={26} /><div><div className="text-[13px] font-semibold">{ent.name}</div><KindBadge kind={ent.kind} simulated={ent.simulated} /></div></div></CardHeader>
             <CardContent className="space-y-3.5">
-              <p className="text-[12.5px] leading-relaxed text-muted-foreground">{ent.description}</p>
+              <Markdown className="text-[12.5px] leading-relaxed text-muted-foreground">{ent.description}</Markdown>
               {[['Provides to', provides, 'to'], ['Consumes from / depends on', consumes, 'from']].map(([title, list, key]) => <section key={title as string}><h3 className="label-caps mb-1.5">{title as string}</h3>{(list as typeof provides).length === 0 ? <p className="text-xs text-muted-foreground">Nothing in the visible connection types.</p> : <ul className="space-y-1">{(list as typeof provides).map((r, i) => { const o = entities.find((e) => e.id === r[key as 'to' | 'from'])!; return <li key={i}><button onClick={() => setSel(o.id)} className="flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-xs hover:bg-muted"><span className="h-0 w-3 shrink-0 border-t-2" style={{ borderColor: REL[r.type].color, borderStyle: REL[r.type].dash ? 'dashed' : 'solid' }} /><span className="font-medium">{o.name}</span><span className="min-w-0 flex-1 truncate text-muted-foreground">{r.label}</span></button></li> })}</ul>}</section>)}
               {isBiz && <Button variant="outline" size="sm" className="w-full" onClick={() => nav('business', ent.id)}>Open workspace<ArrowRight /></Button>}
               {(ent.kind === 'external' || ent.kind === 'client') && <p className="rounded bg-muted p-2 text-xs text-muted-foreground">Not owned by {demo ? 'Demo Holdings' : company}. Excluded from portfolio revenue, costs and autonomy.</p>}
@@ -318,18 +319,18 @@ export function KnowledgeBase() {
           {list.length === 0 ? <div className="p-3.5"><Empty title="Nothing found">Try a broader search, or record the lesson so the next agent finds it.</Empty></div> : list.map((k) => (
             <button key={k.id} onClick={() => setOpenId(k.id)} className="block w-full border-b border-border px-3.5 py-2.5 text-left last:border-0 hover:bg-subtle">
               <div className="flex flex-wrap items-center gap-2"><span className="text-[12.5px] font-medium">{k.title}</span><Badge variant={k.type === 'Failed experiment' ? 'danger' : k.type === 'Founder preference' ? 'primary' : 'outline'}>{k.type}</Badge>{k.tags.includes('simulated') && <Badge variant="sim">Simulated</Badge>}</div>
-              <p className="mt-0.5 text-xs text-muted-foreground">{k.summary}</p>
+              <p className="mt-0.5 text-xs text-muted-foreground"><InlineMarkdown>{k.summary}</InlineMarkdown></p>
               <div className="mt-1 flex flex-wrap gap-x-3 text-[11px] text-muted-foreground"><span>{k.biz}</span><span>{k.date}</span><span>Retrieved {k.usedBy} times</span></div>
             </button>))}
         </Card>
         <div className="space-y-4">
           <AIBrief title={q ? `Summary for “${q}”` : 'Knowledge summary'}>
-            {list.length === 0 ? <p className="text-muted-foreground">No entries to summarize.</p> : <>{list.slice(0, 3).map((k) => <p key={k.id}>{k.summary}</p>)}{list.length > 3 && <p className="text-muted-foreground">Plus {list.length - 3} more matching entries.</p>}</>}
+            {list.length === 0 ? <p className="text-muted-foreground">No entries to summarize.</p> : <>{list.slice(0, 3).map((k) => <p key={k.id}><InlineMarkdown>{k.summary}</InlineMarkdown></p>)}{list.length > 3 && <p className="text-muted-foreground">Plus {list.length - 3} more matching entries.</p>}</>}
           </AIBrief>
           <Card><CardHeader><CardTitle>What is stored</CardTitle></CardHeader><CardContent className="flex flex-wrap gap-1.5">{KNOWLEDGE_TYPES.map((t) => <button key={t} onClick={() => setType(type === t ? 'all' : t)}><Badge variant={type === t ? 'primary' : 'outline'}>{t} · {knowledge.filter((k) => k.type === t).length}</Badge></button>)}</CardContent></Card>
         </div>
       </div>
-      <Dialog open={!!doc} onOpenChange={(o) => !o && setOpenId(null)}>{doc && <SheetContent><DialogHeader><DialogTitle className="text-base">{doc.title}</DialogTitle><DialogDescription>{doc.type} · {doc.biz} · {doc.date}</DialogDescription></DialogHeader><DialogBody className="space-y-4"><AIBrief title="Summary"><p>{doc.summary}</p></AIBrief><p className="max-w-[65ch] text-[13px] leading-relaxed">{doc.body}</p><RecordTags key={doc.id} kind="knowledge" id={doc.id} name={doc.title} /><div className="flex flex-wrap gap-1.5">{doc.tags.map((t) => <Badge key={t} className="font-mono">{t}</Badge>)}</div><p className="text-xs text-muted-foreground">Retrieved by agents {doc.usedBy} times in the last 30 days (sample).</p></DialogBody></SheetContent>}</Dialog>
+      <Dialog open={!!doc} onOpenChange={(o) => !o && setOpenId(null)}>{doc && <SheetContent><DialogHeader><DialogTitle className="text-base">{doc.title}</DialogTitle><DialogDescription>{doc.type} · {doc.biz} · {doc.date}</DialogDescription></DialogHeader><DialogBody className="space-y-4"><AIBrief title="Summary"><p><InlineMarkdown>{doc.summary}</InlineMarkdown></p></AIBrief><Markdown className="max-w-[65ch] text-[13px] leading-relaxed">{doc.body}</Markdown><RecordTags key={doc.id} kind="knowledge" id={doc.id} name={doc.title} /><div className="flex flex-wrap gap-1.5">{doc.tags.map((t) => <Badge key={t} className="font-mono">{t}</Badge>)}</div><p className="text-xs text-muted-foreground">Retrieved by agents {doc.usedBy} times in the last 30 days (sample).</p></DialogBody></SheetContent>}</Dialog>
       <Dialog open={adding} onOpenChange={setAdding}><DialogContent><DialogHeader><DialogTitle>Record a lesson</DialogTitle><DialogDescription>Agents will retrieve this before related work.</DialogDescription></DialogHeader>
         <form className="contents" onSubmit={(e) => { e.preventDefault(); if (!f.title.trim() || !f.summary.trim()) return; useStore.getState().addKnowledge({ title: f.title, type: f.type, summary: f.summary }); setAdding(false); setF({ title: '', type: KNOWLEDGE_TYPES[0], summary: '' }); toast('Recorded in the knowledge base') }}>
           <DialogBody className="space-y-3"><Field label="Title" htmlFor="k-title"><Input id="k-title" value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></Field><Field label="Category" htmlFor="k-type"><Select id="k-type" value={f.type} onChange={(v) => setF({ ...f, type: v })} options={KNOWLEDGE_TYPES.map((t) => ({ value: t, label: t }))} /></Field><Field label="What was learned" htmlFor="k-sum"><Textarea id="k-sum" value={f.summary} onChange={(e) => setF({ ...f, summary: e.target.value })} /></Field></DialogBody>

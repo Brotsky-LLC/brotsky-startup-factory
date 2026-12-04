@@ -17,6 +17,7 @@ import { requestedMonthlyBudget } from '@/data/misc'
 import { autonomyScore, bizCost, hasHistory, isCommercial, isOperating, series, simCustomers, simMrr, totals } from '@/lib/metrics'
 import { cn, num, usd } from '@/lib/utils'
 import { useStore } from '@/store'
+import { InlineMarkdown, Markdown } from '@/components/markdown'
 
 export const useScoped = () => {
   const { businesses, scope } = useStore()
@@ -143,7 +144,7 @@ export function useBriefing(): Briefing {
 }
 
 function BriefList({ items }: { items: string[] }) {
-  return <ul className="space-y-1">{items.map((x, i) => <li key={i} className="flex gap-2"><span className="mt-[7px] size-1 shrink-0 rounded-full bg-muted-foreground" />{x}</li>)}</ul>
+  return <ul className="space-y-1">{items.map((x, i) => <li key={i} className="flex gap-2"><span className="mt-[7px] size-1 shrink-0 rounded-full bg-muted-foreground" /><span className="min-w-0"><InlineMarkdown>{x}</InlineMarkdown></span></li>)}</ul>
 }
 
 /** Placeholder for a chart that has no data yet: says what is missing and how it gets filled. */
@@ -364,7 +365,7 @@ export function CommandCenter() {
         ) : brief.kind === 'ai' && brief.doc ? (
           <AIBrief title="Daily executive briefing" footer={<><Button variant="outline" size="xs" onClick={() => nav('executive-briefing')}>Read the full briefing<ArrowRight /></Button><span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">{brief.doc.date}<SourceBadge source={brief.doc.source} runId={brief.doc.sourceRunId} /></span></>}>
             <p className="font-medium">{brief.doc.title}</p>
-            <p>{brief.doc.summary}</p>
+            <p><InlineMarkdown>{brief.doc.summary}</InlineMarkdown></p>
           </AIBrief>
         ) : (
           // With no briefing yet, phones lead with the attention list instead of an empty card.
@@ -548,8 +549,8 @@ export function ExecutiveBriefing() {
             {b.kind === 'ai' && b.doc && (
               <section className="space-y-2">
                 <div className="flex flex-wrap items-center gap-2"><h2 className="text-sm font-semibold">{b.doc.title}</h2><SourceBadge source={b.doc.source} runId={b.doc.sourceRunId} /></div>
-                <p className="text-[13px] font-medium leading-relaxed">{b.doc.summary}</p>
-                <div className="max-w-[72ch] whitespace-pre-wrap text-[13px] leading-relaxed">{b.doc.body}</div>
+                <p className="text-[13px] font-medium leading-relaxed"><InlineMarkdown>{b.doc.summary}</InlineMarkdown></p>
+                <Markdown className="max-w-[72ch] text-[13px] leading-relaxed">{b.doc.body}</Markdown>
               </section>
             )}
             {b.kind === 'demo' && rg?.kind === 'owned' && (
@@ -643,14 +644,14 @@ export function Approvals() {
               <Card>
                 <CardHeader className="items-start"><div className="min-w-0"><div className="label-caps mb-1">{sel.type}</div><h2 className="text-base font-semibold leading-snug">{sel.title}</h2></div>{sel.simulated && <Badge variant="sim">Simulated scenario</Badge>}</CardHeader>
                 <CardContent className="space-y-4">
-                  <DL rows={[['Requesting agent', <AgentChip id={sel.agentId} />], ['Affected business', <BizName id={sel.biz} />], ['Estimated cost', <span className="num font-mono font-medium">{usd(sel.cost, { cents: true })}</span>], ['Expected benefit', sel.benefit]]} />
+                  <DL rows={[['Requesting agent', <AgentChip id={sel.agentId} />], ['Affected business', <BizName id={sel.biz} />], ['Estimated cost', <span className="num font-mono font-medium">{usd(sel.cost, { cents: true })}</span>], ['Expected benefit', <InlineMarkdown key="benefit">{sel.benefit}</InlineMarkdown>]]} />
                   <div className="grid gap-4 md:grid-cols-2">
-                    <section><h3 className="label-caps mb-1.5">Rationale</h3><p className="text-[12.5px] leading-relaxed">{sel.rationale}</p></section>
+                    <section><h3 className="label-caps mb-1.5">Rationale</h3><Markdown className="text-[12.5px] leading-relaxed">{sel.rationale}</Markdown></section>
                     <section><h3 className="label-caps mb-1.5">Supporting evidence</h3><BriefList items={sel.evidence} /></section>
                     <section><h3 className="label-caps mb-1.5">Risks</h3><BriefList items={sel.risks} /></section>
                     <section><h3 className="label-caps mb-1.5">Alternatives</h3><BriefList items={sel.alternatives} /></section>
                   </div>
-                  <div className="rounded-md border border-border bg-subtle p-3 text-[12.5px]"><span className="label-caps mr-2">If you do nothing</span>{sel.noAction}</div>
+                  <div className="rounded-md border border-border bg-subtle p-3 text-[12.5px]"><span className="label-caps mr-2">If you do nothing</span><InlineMarkdown>{sel.noAction}</InlineMarkdown></div>
                   {sel.rollback && <div className="flex items-start gap-2 text-xs text-muted-foreground"><RotateCcw className="mt-0.5 size-3.5 shrink-0" /><span><b className="font-medium text-foreground">Rollback.</b> {sel.rollback}</span></div>}
                   {sel.note && <div className="text-xs text-muted-foreground">Your note: {sel.note}</div>}
                 </CardContent>
@@ -732,7 +733,7 @@ export function ActivityFeed({ bizId, limit }: { bizId?: string; limit?: number 
     <div>{list.map((a) => (
       <div key={a.id} className="flex items-start gap-2.5 border-b border-border px-3.5 py-2 text-[12.5px] last:border-0">
         <span className="num w-[58px] shrink-0 font-mono text-[11px] text-muted-foreground">{a.time}</span><StatusDot kind={a.kind} />
-        <div className="min-w-0 flex-1"><span>{a.text}</span>{a.simulated && <Badge variant="sim" className="ml-1.5">Sim</Badge>}<div className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[11.5px] text-muted-foreground"><AgentChip id={a.agentId} />{!bizId && <BizName id={a.biz} />}</div></div>
+        <div className="min-w-0 flex-1"><span><InlineMarkdown>{a.text}</InlineMarkdown></span>{a.simulated && <Badge variant="sim" className="ml-1.5">Sim</Badge>}<div className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[11.5px] text-muted-foreground"><AgentChip id={a.agentId} />{!bizId && <BizName id={a.biz} />}</div></div>
       </div>))}</div>
   )
 }
