@@ -15,6 +15,9 @@ export const STAGE_PHASE: Record<Stage, 'create' | 'build' | 'grow' | 'end'> = {
 }
 
 export type EntityKind = 'parent' | 'orchestrator' | 'owned' | 'internal' | 'channel' | 'proposed' | 'client' | 'external'
+export const PROJECT_STATUSES = ['Planned', 'Active', 'Blocked', 'Done', 'Archived'] as const
+export type ProjectStatus = (typeof PROJECT_STATUSES)[number]
+export type ProjectSubject = { id: string; kind: 'business' | 'external' }
 export const KIND_LABEL: Record<EntityKind, string> = {
   parent: 'Parent company', orchestrator: 'Orchestration layer', owned: 'Owned business', internal: 'Internal infrastructure',
   channel: 'Distribution channel', proposed: 'Proposed venture', client: 'Consulting client', external: 'External relationship',

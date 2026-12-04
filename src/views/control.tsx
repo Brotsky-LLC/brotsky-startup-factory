@@ -186,9 +186,10 @@ function DataAccess() {
 
 
 function RoutineSetup() {
-  const { routines, routineClient, routineSetup, updateRoutine, toast, clientAccess, clients, settings, _router } = useStore()
+  const { businesses, entities, routines, routineClient, routineSetup, updateRoutine, toast, clientAccess, clients, settings, _router, call } = useStore()
   const fmtWhen = (v: string | null) => (!v ? 'Never' : v.includes('T') ? new Date(v).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: settings.timeZone || 'UTC' }) : v)
   const [selId, setSelId] = React.useState<string | null>(null)
+  const [addingReviews, startAddingReviews] = React.useTransition()
   const sel = routines.find((r) => r.id === selId)
   const setClient = (id: string, c: ClientId | null) => useStore.getState().setRoutineClient(id, c)
   const mark = (id: string, v: boolean) => useStore.getState().setRoutineSetup(id, v)
@@ -200,6 +201,7 @@ function RoutineSetup() {
   const prompt = sel ? routinePrompt(sel, role) : ''
   const options = [{ value: '', label: 'Unassigned' }, ...clients.filter((c) => canSchedule(c.id)).map((c) => ({ value: c.id as string, label: c.name }))]
   const onDemand = clients.filter((c) => !canSchedule(c.id)).map((c) => c.name)
+  const hasPortfolio = businesses.some((b) => b.kind === 'owned' || b.kind === 'internal') || entities.some((e) => e.kind === 'external')
   return (
     <div className="space-y-3">
       <div className="grid gap-3 md:grid-cols-3">
@@ -210,7 +212,14 @@ function RoutineSetup() {
         ].map(([n, t, d]) => <div key={n} className="rounded-lg border border-border bg-card p-3"><div className="flex items-center gap-2"><span className="num inline-flex size-5 items-center justify-center rounded-full bg-foreground font-mono text-[10px] text-background">{n}</span><span className="text-[12.5px] font-semibold">{t}</span></div><p className="mt-1.5 text-[12px] leading-snug text-muted-foreground">{d}</p></div>)}
       </div>
       <Card>
-        <CardHeader><CardTitle>Routines and where they run</CardTitle><span className="text-[11.5px] text-muted-foreground"><span className="num font-mono text-foreground">{ready}</span> of {routines.length} marked as set up</span><Button size="xs" variant="outline" onClick={() => _router.push('/onboarding?step=5')}>Add from templates</Button></CardHeader>
+        <CardHeader>
+          <CardTitle>Routines and where they run</CardTitle>
+          <span className="text-[11.5px] text-muted-foreground"><span className="num font-mono text-foreground">{ready}</span> of {routines.length} marked as set up</span>
+          <div className="flex flex-wrap gap-2">
+            {hasPortfolio && <Button size="xs" variant="outline" disabled={addingReviews} onClick={() => startAddingReviews(async () => { await call(Act.addPortfolioReviewsAction()) })}>Add weekly business reviews</Button>}
+            <Button size="xs" variant="outline" onClick={() => _router.push('/onboarding?step=5')}>Add from templates</Button>
+          </div>
+        </CardHeader>
         {routines.length === 0 ? <div className="p-3.5"><Empty title="No routines adopted">Adopt routine templates, then assign each one to a client that can run scheduled work.</Empty></div> : (
         <Table><THead><TR><TH>On</TH><TH>Routine</TH><TH>Role</TH><TH>Runs in</TH><TH>Trigger</TH><TH>Status</TH><TH>Last run</TH><TH /></TR></THead>
           <TBody>{routines.map((r) => {

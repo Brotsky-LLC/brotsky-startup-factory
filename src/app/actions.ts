@@ -9,7 +9,7 @@ import { founderId, withUser } from '@/server/session'
 import * as E from '@/server/engine'
 import * as Setup from '@/server/setup'
 import * as Manual from '@/server/manual'
-import type { Stage } from '@/data/core'
+import type { ProjectSubject, Stage } from '@/data/core'
 import type { OppStatus } from '@/data/opportunities'
 import type { Approval, Experiment, Policy } from '@/data/misc'
 import type { Routine } from '@/data/agents'
@@ -31,6 +31,8 @@ export async function updateExperimentAction(id: string, p: E.ExpPatch) { return
 export async function updateAgentAction(id: string, p: E.AgentPatch) { return run((t) => E.updateAgent(t, id, p)) }
 export async function updateRoutineAction(id: string, p: Partial<Omit<Routine, 'id'>>) { return run((t) => E.updateRoutine(t, id, p)) }
 export async function addRoutineAction() { return run((t) => E.addRoutine(t)) }
+export async function addPortfolioReviewsAction() { return run((t) => E.addPortfolioReviews(t)) }
+export async function savePortfolioProjectAction(subject: ProjectSubject, id: string | null, input: E.ProjectInput) { return run((t) => E.savePortfolioProject(t, subject, id, input)) }
 export async function setRoutineClientAction(id: string, clientId: ClientId | null) { return run((t) => E.setRoutineClient(t, id, clientId)) }
 export async function setRoutineSetupAction(id: string, done: boolean) { return run((t) => E.setRoutineSetup(t, id, done)) }
 export async function setClientAccessAction(id: ClientId, p: Partial<{ connected: boolean; write: boolean }>) { return run((t) => E.setClientAccess(t, id, p)) }

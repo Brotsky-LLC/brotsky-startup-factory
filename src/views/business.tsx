@@ -9,13 +9,15 @@ import { Badge } from '@/components/kit/badge'
 import { Button } from '@/components/kit/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/kit/card'
 import { Dialog, DialogBody, DialogDescription, DialogFooter, DialogHeader, DialogTitle, SheetContent } from '@/components/kit/dialog'
-import { Input } from '@/components/kit/input'
+import { Field, Input, Textarea } from '@/components/kit/input'
 import { Progress } from '@/components/kit/progress'
 import { Select } from '@/components/kit/select'
 import { Switch } from '@/components/kit/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/kit/tabs'
 import { Table, TBody, TD, TH, THead, TR } from '@/components/kit/table'
-import { AUTONOMY, STAGES, type Business, type ReviewClass } from '@/data/core'
+import { AUTONOMY, PROJECT_STATUSES, STAGES, type Business, type ProjectStatus, type ProjectSubject, type ReviewClass } from '@/data/core'
+import { savePortfolioProjectAction } from '@/app/actions'
+import type { EntityRow, Snapshot } from '@/server/snapshot'
 import type { Agent } from '@/data/agents'
 import { bizCost, isCommercial, knownSum, simCustomers, simMrr } from '@/lib/metrics'
 import { cn, usd } from '@/lib/utils'
@@ -58,7 +60,7 @@ export function Businesses() {
             {others.length === 0 ? <div className="p-3.5"><Empty title="No other entities yet">Consulting clients, external relationships and partners appear here once you add them in setup, or an AI client proposes them and you accept them.</Empty></div> : (
             <div className="grid gap-px bg-border md:grid-cols-2 xl:grid-cols-4">
               {others.map((e) => (
-                <div key={e.id} className="bg-card p-3.5"><div className="mb-1.5 flex items-center gap-2"><BizMark biz={e} size={22} /><span className="text-[12.5px] font-semibold">{e.name}</span></div><div className="flex flex-wrap items-center gap-1.5"><KindBadge kind={e.kind} />{!demo && <SourceBadge source={(e as { source?: string }).source} runId={(e as { sourceRunId?: string }).sourceRunId} />}</div><p className="mt-1.5 text-xs leading-snug text-muted-foreground">{e.description}</p></div>))}
+                <div key={e.id} className="bg-card p-3.5"><div className="mb-1.5 flex items-center gap-2"><BizMark biz={e} size={22} /><span className="text-[12.5px] font-semibold">{e.name}</span></div><div className="flex flex-wrap items-center gap-1.5"><KindBadge kind={e.kind} />{!demo && <SourceBadge source={(e as { source?: string }).source} runId={(e as { sourceRunId?: string }).sourceRunId} />}</div><p className="mt-1.5 text-xs leading-snug text-muted-foreground">{e.description}</p>{e.kind === 'external' && <Button variant="link" size="xs" className="mt-2 px-0" onClick={() => nav('business', e.id)}>Open {e.name} workspace<ArrowRight /></Button>}</div>))}
             </div>)}
           </Card>
         </TabsContent>
@@ -117,16 +119,86 @@ function managerBrief(b: Business, exps: number, demo: boolean) {
     next,
   ]
 }
-const WS_TABS = ['Overview', 'Strategy', 'Product', 'Engineering', 'Marketing', 'Sales', 'Customers', 'Growth', 'Finances', 'AI Agents', 'Playbooks', 'Integrations', 'Knowledge', 'Activity', 'Settings']
+type PortfolioProject = Snapshot['portfolioProjects'][number]
+const newProject = { name: '', description: '', status: 'Planned' as ProjectStatus, nextAction: '', url: '' }
+
+function ProjectsPanel({ subject }: { subject: ProjectSubject }) {
+  const { portfolioProjects, call } = useStore()
+  const projects = portfolioProjects.filter((p) => subject.kind === 'business' ? p.businessId === subject.id : p.entityId === subject.id)
+  const [editor, setEditor] = React.useState<{ id: string | null; values: typeof newProject } | null>(null)
+  const [saving, startSaving] = React.useTransition()
+  const statusId = React.useId()
+
+  function edit(project?: PortfolioProject) {
+    const values = project ? { name: project.name, description: project.description, status: project.status, nextAction: project.nextAction, url: project.url ?? '' } : newProject
+    setEditor({ id: project?.id ?? null, values })
+  }
+
+  function update<K extends keyof typeof newProject>(key: K, value: (typeof newProject)[K]) {
+    setEditor((current) => current && { ...current, values: { ...current.values, [key]: value } })
+  }
+
+  return <Card>
+    <CardHeader><CardTitle>Projects</CardTitle><Button size="xs" onClick={() => edit()}><Plus />New project</Button></CardHeader>
+    {projects.length ? <Table>
+      <THead><TR><TH>Project</TH><TH>Status</TH><TH>Next action</TH><TH /></TR></THead>
+      <TBody>{projects.map((p) => <TR key={p.id}>
+        <TD><span className="font-medium">{p.name}</span>{p.description && <p className="mt-1 max-w-prose text-xs text-muted-foreground">{p.description}</p>}{p.url && <a href={p.url} target="_blank" rel="noreferrer" className="mt-1 inline-flex items-center gap-1 text-xs text-primary hover:underline">Open source link<ExternalLink className="size-3" /></a>}</TD>
+        <TD><Badge variant={p.status === 'Blocked' ? 'warning' : p.status === 'Active' ? 'info' : p.status === 'Done' ? 'success' : 'default'}>{p.status}</Badge></TD>
+        <TD className="text-xs">{p.nextAction || '—'}</TD>
+        <TD className="text-right"><Button size="xs" variant="outline" aria-label={`Edit ${p.name}`} onClick={() => edit(p)}>Edit</Button></TD>
+      </TR>)}</TBody>
+    </Table> : <CardContent><Empty title="No projects yet">Track an integration, initiative or other focus here.</Empty></CardContent>}
+    <Dialog open={!!editor} onOpenChange={(open) => { if (!open && !saving) setEditor(null) }}>
+      {editor && <SheetContent className="w-full max-w-lg">
+        <form className="flex min-h-0 flex-1 flex-col" onSubmit={(event) => {
+          event.preventDefault()
+          startSaving(async () => {
+            const result = await call(savePortfolioProjectAction(subject, editor.id, editor.values))
+            if (result?.ok) setEditor(null)
+          })
+        }}>
+          <DialogHeader><DialogTitle>{editor.id ? 'Edit project' : 'New project'}</DialogTitle><DialogDescription>Track the scope, status and next action.</DialogDescription></DialogHeader>
+          <DialogBody className="space-y-3">
+            <Field label="Project name"><Input required maxLength={100} value={editor.values.name} onChange={(e) => update('name', e.target.value)} /></Field>
+            <Field label="Description"><Textarea maxLength={1000} value={editor.values.description} onChange={(e) => update('description', e.target.value)} /></Field>
+            <Field label="Status" htmlFor={statusId}><Select id={statusId} value={editor.values.status} onChange={(v) => update('status', v as ProjectStatus)} options={PROJECT_STATUSES.map((status) => ({ value: status, label: status }))} /></Field>
+            <Field label="Next action"><Textarea maxLength={400} value={editor.values.nextAction} onChange={(e) => update('nextAction', e.target.value)} /></Field>
+            <Field label="Source link"><Input type="url" value={editor.values.url} onChange={(e) => update('url', e.target.value)} /></Field>
+          </DialogBody>
+          <DialogFooter><Button type="button" variant="outline" disabled={saving} onClick={() => setEditor(null)}>Cancel</Button><Button type="submit" disabled={saving}>Save project</Button></DialogFooter>
+        </form>
+      </SheetContent>}
+    </Dialog>
+  </Card>
+}
+
+function ExternalWorkspace({ entity }: { entity: EntityRow }) {
+  const { knowledge } = useStore()
+  const reviews = knowledge.filter((doc) => doc.biz === entity.name && doc.type === 'Business review')
+  return <>
+    <PageHeader title={entity.name} desc={entity.description}><KindBadge kind={entity.kind} /></PageHeader>
+    <div className="space-y-4">
+      <ProjectsPanel subject={{ id: entity.id, kind: 'external' }} />
+      {reviews.length > 0 && <Card><CardHeader><CardTitle>Weekly reviews</CardTitle></CardHeader><CardContent className="space-y-3">{reviews.map((doc) => <details key={doc.id} className="rounded-md border border-border p-3 text-xs"><summary className="cursor-pointer font-medium">{doc.title}</summary><p className="mt-2 whitespace-pre-wrap">{doc.body}</p></details>)}</CardContent></Card>}
+    </div>
+  </>
+}
+
+const WS_TABS = ['Overview', 'Projects', 'Strategy', 'Product', 'Engineering', 'Marketing', 'Sales', 'Customers', 'Growth', 'Finances', 'AI Agents', 'Playbooks', 'Integrations', 'Knowledge', 'Activity', 'Settings']
 
 export function BusinessWorkspace() {
-  const { route, businesses, nav, moveStage, updateBiz, experiments, agents, updateAgent, playbooks, executePlaybook, runs, knowledge, scenario, toast, set, requestSunset } = useStore()
+  const { route, businesses, entities, nav, moveStage, updateBiz, experiments, agents, updateAgent, playbooks, executePlaybook, runs, knowledge, scenario, toast, set, requestSunset } = useStore()
   const demo = useDemo()
   const b = businesses.find((x) => x.id === route.bizId)
   const [tab, setTab] = React.useState('Overview')
   const [target, setTarget] = React.useState(1000)
   const [msDays, setMsDays] = React.useState(REVIEW_MILESTONES.map((m) => m.day))
-  if (!b) return <Empty title="Business not found"><Button variant="outline" size="sm" onClick={() => nav('businesses')}>Back to Businesses</Button></Empty>
+  if (!b) {
+    const entity = entities.find((e) => e.id === route.bizId && e.kind === 'external')
+    if (entity) return <ExternalWorkspace entity={entity} />
+    return <Empty title="Business not found"><Button variant="outline" size="sm" onClick={() => nav('businesses')}>Back to Businesses</Button></Empty>
+  }
   const exps = experiments.filter((e) => e.biz === b.id)
   const openExps = exps.filter((e) => e.status !== 'Completed' && e.status !== 'Proposed').length
   const assigned = agents.filter((a) => a.businesses === 'all' || a.businesses.includes(b.id) || b.agentIds.includes(a.id))
@@ -157,6 +229,8 @@ export function BusinessWorkspace() {
       </div>
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>{WS_TABS.map((t) => <TabsTrigger key={t} value={t}>{t}</TabsTrigger>)}</TabsList>
+
+        <TabsContent value="Projects"><ProjectsPanel subject={{ id: b.id, kind: 'business' }} /></TabsContent>
 
         <TabsContent value="Overview">
           <StatGrid>

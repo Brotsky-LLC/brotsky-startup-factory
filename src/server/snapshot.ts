@@ -40,7 +40,7 @@ export async function loadSnapshot() {
   const [
     settingsRows, businesses, entities, opportunities, weeklyArchive, approvals, policies, experiments, agents, routines, clients, domains, tools,
     playbooks, knowledge, integrations, mcpServers, activity, audit, notes, remediations, runs, sharedCosts, history, stageConfigs, refRows, routineRuns, routineSteps, templates,
-    relationships, tokens, recentRuns,
+    relationships, tokens, recentRuns, portfolioProjects,
   ] = await Promise.all([
     db.select().from(s.settings).where(eq(s.settings.id, 1)),
     db.select().from(s.businesses).orderBy(asc(s.businesses.sortOrder)),
@@ -74,6 +74,11 @@ export async function loadSnapshot() {
     db.select().from(s.relationships).orderBy(asc(s.relationships.createdAt)),
     db.select().from(s.mcpTokens).where(isNull(s.mcpTokens.revokedAt)).orderBy(desc(s.mcpTokens.createdAt)),
     db.select({ routineId: s.routineRuns.routineId, startedAt: s.routineRuns.startedAt }).from(s.routineRuns).where(gte(s.routineRuns.startedAt, new Date(Date.now() - 30 * DAY))),
+    db.select({
+      id: s.portfolioProjects.id, businessId: s.portfolioProjects.businessId, entityId: s.portfolioProjects.entityId,
+      name: s.portfolioProjects.name, description: s.portfolioProjects.description, status: s.portfolioProjects.status,
+      nextAction: s.portfolioProjects.nextAction, url: s.portfolioProjects.url,
+    }).from(s.portfolioProjects).orderBy(asc(s.portfolioProjects.createdAt), asc(s.portfolioProjects.id)),
   ])
   const st = settingsRows[0]
   const mode: Mode = st?.mode ?? 'live'
@@ -101,6 +106,7 @@ export async function loadSnapshot() {
     },
     businesses: accepted(businesses).map(toBusiness),
     entities: accepted(entities).map((e) => clean<EntityRow>(e)),
+    portfolioProjects,
     relationships: accepted(relationships).map((r) => clean<RelationshipRow>(r)),
     /** Records an AI client created that wait for the founder's review. */
     pending: {

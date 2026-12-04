@@ -22,7 +22,7 @@ import { and, asc, desc, eq, ilike, or, sql } from 'drizzle-orm'
 import * as s from '@/db/schema'
 import * as E from '@/server/engine'
 import type { Tx } from '@/server/engine'
-import { STAGES, type Stage } from '@/data/core'
+import { STAGES, type ProjectSubject, type Stage } from '@/data/core'
 import { getRoutineSpec } from '@/data/control'
 import * as Setup from '@/server/setup'
 import { CRITERIA, weighted, type CriterionKey } from '@/data/opportunities'
@@ -41,6 +41,7 @@ interface Ctx { t: Tx; client: ClientRow; run: RunRow | null; routine: RoutineRo
 /** The onboarding routine. Anything created in one of its runs waits for the founder's review. */
 const SETUP = 'r-setup'
 const inSetup = (ctx: Pick<Ctx, 'run'>) => ctx.run?.routineId === SETUP
+const reviewSubject = (routine: RoutineRow | null) => routine?.spec?.subject
 interface Def<S extends z.ZodObject = z.ZodObject> {
   schema: S
   /** Fields that exist in the data but are never writable through this tool, with the reason. */
@@ -96,6 +97,19 @@ async function bizOr(t: Tx, id: string, opts: { pending?: boolean } = {}) {
   return b
 }
 
+async function reviewProjects(t: Tx, subject: ProjectSubject) {
+  return t.select({ name: s.portfolioProjects.name, description: s.portfolioProjects.description, status: s.portfolioProjects.status, next_action: s.portfolioProjects.nextAction, url: s.portfolioProjects.url })
+    .from(s.portfolioProjects).where(and(E.portfolioProjectScope(subject), sql`${s.portfolioProjects.status} <> 'Archived'`))
+    .orderBy(asc(s.portfolioProjects.name))
+}
+
+async function externalReviewEntry(t: Tx, id: string) {
+  const [entity] = await t.select({ id: s.entities.id, name: s.entities.name, description: s.entities.description, url: s.entities.url })
+    .from(s.entities).where(and(eq(s.entities.id, id), eq(s.entities.kind, 'external'), eq(s.entities.review, 'accepted')))
+  if (!entity) refuse(`No accepted external organization with id "${id}".`)
+  return entity
+}
+
 async function approvalRequest(ctx: Ctx, a: { id?: string; title: string; type: string; biz: string; rationale: string; evidence?: string[]; cost: number; benefit: string; risks?: string[]; alternatives?: string[]; noAction: string; priority?: 'high' | 'medium' | 'low' }) {
   const id = a.id ?? E.uid('ap')
   await ctx.t.insert(s.approvals).values({
@@ -141,7 +155,13 @@ const TOOLS: Record<string, Def> = {
   }),
   get_business: def({
     schema: z.object({ run_id: runId, business_id: bizId }).strict(),
-    async handle({ t, company, demo }, i) {
+    async handle({ t, company, demo, routine }, i) {
+      const subject = reviewSubject(routine)
+      if (subject && subject.id !== i.business_id) refuse('This review can only read its assigned portfolio entry.')
+      if (subject?.kind === 'external') {
+        const entity = await externalReviewEntry(t, subject.id)
+        return { ...entity, kind: 'external', ownership: 'External organization excluded from company rollups', projects: await reviewProjects(t, subject) }
+      }
       const b = await bizOr(t, i.business_id)
       const exps = await t.select().from(s.experiments).where(eq(s.experiments.biz, b.id))
       const reported = demo ? 'sample' : 'reported'
@@ -152,6 +172,7 @@ const TOOLS: Record<string, Def> = {
         days_in_stage: daysSince(b.stageSince),
         metrics: { basis: reported, progress: b.progress, growth: b.growth, engineering: b.eng },
         experiments: exps.map((e) => ({ id: e.id, name: e.name, status: e.status, channel: e.channel, budget: e.budget, spent: e.spent })),
+        ...(subject && { projects: await reviewProjects(t, subject) }),
       }
     },
   }),
@@ -555,7 +576,7 @@ const TOOLS: Record<string, Def> = {
     schema: z.object({ run_id: runId, summary: z.string().min(1).max(2000) }).strict(),
     async handle({ t, run, routine, client }, i) {
       await t.update(s.routineRuns).set({ status: 'finished', summary: i.summary, finishedAt: new Date() }).where(eq(s.routineRuns.id, run!.id))
-      await E.logActivity(t, { agentId: routine?.agentId ?? 'coo', biz: 'portfolio', text: `${client.name} finished “${routine?.name ?? run!.routineId}”: ${i.summary.split('\n')[0].slice(0, 160)}`, kind: 'done' })
+      await E.logActivity(t, { agentId: routine?.agentId ?? 'coo', biz: reviewSubject(routine)?.id ?? 'portfolio', text: `${client.name} finished “${routine?.name ?? run!.routineId}”: ${i.summary.split('\n')[0].slice(0, 160)}`, kind: 'done' })
       return { run_id: run!.id, status: 'finished' }
     },
   }),
@@ -599,21 +620,36 @@ const TOOLS: Record<string, Def> = {
   // Knowledge
   search_knowledge: def({
     schema: z.object({ run_id: runId, query: z.string().max(200).default(''), type: z.string().optional(), limit: z.number().int().min(1).max(25).default(10) }).strict(),
-    async handle({ t }, i) {
+    async handle({ t, routine }, i) {
       const q = `%${i.query.replace(/[%_]/g, '')}%`
       const match = i.query ? or(ilike(s.knowledge.title, q), ilike(s.knowledge.summary, q), ilike(s.knowledge.body, q), sql`${s.knowledge.tags}::text ilike ${q}`) : undefined
-      const rows = await t.select().from(s.knowledge).where(and(eq(s.knowledge.review, 'accepted'), match, i.type ? eq(s.knowledge.type, i.type) : undefined)).orderBy(desc(s.knowledge.createdAt)).limit(i.limit)
+      const scope = routine && reviewSubject(routine)
+        ? sql`${s.knowledge.sourceRunId} in (${t.select({ id: s.routineRuns.id }).from(s.routineRuns).where(eq(s.routineRuns.routineId, routine.id))})`
+        : undefined
+      const rows = await t.select().from(s.knowledge).where(and(eq(s.knowledge.review, 'accepted'), match, scope, i.type ? eq(s.knowledge.type, i.type) : undefined)).orderBy(desc(s.knowledge.createdAt)).limit(i.limit)
       return { results: rows.map((k) => ({ id: k.id, title: k.title, type: k.type, business: k.biz, date: k.date, summary: k.summary, body: k.body, tags: k.tags, source: k.source })) }
     },
   }),
   save_knowledge: def({
     schema: z.object({ run_id: runId, title: z.string().min(3).max(160), type: z.string().min(2).max(60), summary: z.string().min(1).max(600), body: z.string().max(20000).optional(), business: z.string().max(60).optional(), tags: z.array(z.string().max(40)).max(10).optional() }).strict(),
     async handle(ctx, i) {
-      const { t, client, run } = ctx
+      const { t, client, run, routine } = ctx
       const setup = inSetup(ctx)
+      const subject = reviewSubject(routine)
+      let business = i.business ?? 'Portfolio'
+      if (subject) {
+        const entry = subject.kind === 'external' ? await externalReviewEntry(t, subject.id) : await bizOr(t, subject.id)
+        if (i.type !== 'Business review' || (i.business && i.business !== entry.name && i.business !== subject.id)) {
+          refuse('This routine can only save a Business review for its assigned portfolio entry.')
+        }
+        business = entry.name
+        await t.select({ id: s.routineRuns.id }).from(s.routineRuns).where(eq(s.routineRuns.id, run!.id)).for('update')
+        const [existing] = await t.select({ id: s.knowledge.id }).from(s.knowledge).where(eq(s.knowledge.sourceRunId, run!.id)).limit(1)
+        if (existing) return { knowledge_id: existing.id, note: 'This run already saved its review.' }
+      }
       const id = E.uid('k')
       const date = new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' })
-      await t.insert(s.knowledge).values({ id, title: i.title, type: i.type, biz: i.business ?? 'Portfolio', date, summary: i.summary, body: i.body ?? i.summary, tags: i.tags ?? [client.id], usedBy: 0, source: client.id, sourceRunId: run!.id, review: setup ? 'pending' : 'accepted' })
+      await t.insert(s.knowledge).values({ id, title: i.title, type: i.type, biz: business, date, summary: i.summary, body: i.body ?? i.summary, tags: i.tags ?? [client.id], usedBy: 0, source: client.id, sourceRunId: run!.id, review: setup ? 'pending' : 'accepted' })
       if (setup) await Setup.logAiCreate(t, client, `“${i.title}”`)
       return { knowledge_id: id, ...(setup && { review: 'pending', note: 'Waits for the founder to accept it.' }) }
     },
@@ -699,7 +735,7 @@ async function startRun(t: Tx, client: ClientRow, routineId: string): Promise<St
   const tools = Array.from(new Set([...(spec?.tools ?? []), 'start_run', 'finish_run']))
   const id = E.uid('run')
   await t.insert(s.routineRuns).values({ id, routineId: routine.id, clientId: client.id, autonomy: routine.autonomy, allowedTools: tools, status: 'running' })
-  await E.logActivity(t, { agentId: routine.agentId, biz: 'portfolio', text: `${client.name} started “${routine.name}”`, kind: 'active' })
+  await E.logActivity(t, { agentId: routine.agentId, biz: spec?.subject?.id ?? 'portfolio', text: `${client.name} started “${routine.name}”`, kind: 'active' })
   return {
     status: 'go', run_id: id, routine: { id: routine.id, name: routine.name, schedule: routine.schedule }, agent_role: agent?.role ?? routine.agentId,
     autonomy: `L${routine.autonomy}`, allowed_tools: tools,

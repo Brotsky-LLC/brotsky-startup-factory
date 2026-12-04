@@ -9,11 +9,12 @@ import { currentUserId } from './session'
  * settings.version so open browsers refresh.
  */
 import { and, asc, desc, eq, inArray, like, lt, ne, sql } from 'drizzle-orm'
+import { z } from 'zod/v4'
 import { db, type Tx } from '@/db'
 export type { Tx }
 import * as s from '@/db/schema'
 import type { RunLog, RunTaskState } from '@/db/schema'
-import { STAGES, STAGE_PHASE, type Business, type Stage } from '@/data/core'
+import { PROJECT_STATUSES, STAGES, STAGE_PHASE, type Business, type ProjectSubject, type Stage } from '@/data/core'
 import type { OppStatus } from '@/data/opportunities'
 import { EXPERIMENT_STAGES, requestedMonthlyBudget, type Approval, type Experiment, type Policy, type KnowledgeDoc } from '@/data/misc'
 import type { Playbook, TaskDef } from '@/data/workflows'
@@ -409,6 +410,92 @@ export async function addRoutine(t: Tx): Promise<Result<string>> {
   await t.insert(s.routines).values({ id, sortOrder: maxSort.m + 1, name: 'New automation', schedule: 'Every day, 9:00 AM', trigger: 'Schedule', condition: 'Always', agentId: 'ops', budget: 1, autonomy: defaultAutonomy, enabled: false, lastRun: 'Never', nextRun: 'When enabled', notify: 'Briefing', scope: 'Portfolio', clientId: null, setupDone: false, spec: null })
   await bump(t)
   return ok([], id)
+}
+
+export async function addPortfolioReviews(t: Tx): Promise<Result> {
+  const [businesses, entities, [maxSort], { timeZone }] = await Promise.all([
+    t.select({ id: s.businesses.id, name: s.businesses.name }).from(s.businesses)
+      .where(and(eq(s.businesses.review, 'accepted'), inArray(s.businesses.kind, ['owned', 'internal'])))
+      .orderBy(asc(s.businesses.sortOrder), asc(s.businesses.id)),
+    t.select({ id: s.entities.id, name: s.entities.name }).from(s.entities)
+      .where(and(eq(s.entities.review, 'accepted'), eq(s.entities.kind, 'external')))
+      .orderBy(asc(s.entities.sortOrder), asc(s.entities.id)),
+    t.select({ m: sql<number>`coalesce(max(${s.routines.sortOrder}), 0)::int` }).from(s.routines),
+    settingsRow(t),
+  ])
+  const subjects = [
+    ...businesses.map((b) => ({ ...b, kind: 'business' as const })),
+    ...entities.map((e) => ({ ...e, kind: 'external' as const })),
+  ]
+  if (!subjects.length) return fail('Add a business or external organization first.')
+
+  const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']
+  const inserted = await t.insert(s.routines).values(subjects.map(({ id, name, kind }, index) => {
+    const schedule = `${weekdays[index % weekdays.length]} at ${index % 10 < 5 ? '8:00' : '9:00'} AM (${timeZone})`
+    return {
+      id: `r-weekly-review-${kind}-${id}`, sortOrder: maxSort.m + index + 1, name: `${name} weekly review`,
+      schedule, trigger: 'Schedule', condition: 'Weekly review', agentId: 'ops', budget: 0, autonomy: 2 as const,
+      enabled: true, lastRun: null, nextRun: schedule, notify: 'Knowledge base', scope: name,
+      clientId: 'claude' as const, state: 'adopted' as const,
+      spec: {
+        subject: { id, kind }, when: schedule,
+        writes: 'One private weekly review in the knowledge base, linked to this portfolio entry.',
+        tools: ['start_run', 'get_business', 'search_knowledge', 'save_knowledge', 'finish_run'],
+        steps: [
+          `Call get_business with business_id ${JSON.stringify(id)}. Review only the returned entry.`,
+          'Use search_knowledge with an empty query to look for earlier runs of this review. Skip saving if this week has already been reviewed.',
+          'Summarize verified changes, open blockers or missing evidence, and one specific next action. Use the business objectives and each active project’s status and next action. Distinguish unknowns from verified facts.',
+          ...(kind === 'external' ? ['Use only authorized information about this organization. Keep its finances and metrics out of company rollups.'] : []),
+          'Save one private note with save_knowledge, type "Business review", titled with the entry name and the date (YYYY-MM-DD). The server links it to the entry.',
+        ],
+      },
+    }
+  })).onConflictDoNothing().returning({ id: s.routines.id })
+  if (!inserted.length) return ok([{ text: 'Every portfolio entry already has a weekly review.', tone: 'info' }])
+
+  await audit(t, { actor: 'founder', kind: 'decision', text: `Founder added ${inserted.length} weekly portfolio entry reviews` })
+  await bump(t)
+  return ok([{ text: `Added ${inserted.length} weekly reviews. Set up their schedules in Claude.`, tone: 'success' }])
+}
+
+const projectSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  description: z.string().trim().max(1000),
+  status: z.enum(PROJECT_STATUSES),
+  nextAction: z.string().trim().max(400),
+  url: z.string().trim().max(2000).pipe(z.union([z.literal(''), z.url({ protocol: /^https?$/ })])),
+})
+export type ProjectInput = z.input<typeof projectSchema>
+
+export function portfolioProjectScope(subject: ProjectSubject) {
+  return subject.kind === 'business' ? eq(s.portfolioProjects.businessId, subject.id) : eq(s.portfolioProjects.entityId, subject.id)
+}
+
+export async function savePortfolioProject(t: Tx, subject: ProjectSubject, projectId: string | null, input: ProjectInput): Promise<Result> {
+  const parsed = projectSchema.safeParse(input)
+  if (!parsed.success) return fail('Enter a project name, a valid status and an optional HTTP or HTTPS link.')
+  if (!subject || typeof subject.id !== 'string' || (subject.kind !== 'business' && subject.kind !== 'external')) return fail('Choose a portfolio entry first.')
+
+  const [parent] = subject.kind === 'business'
+    ? await t.select({ name: s.businesses.name }).from(s.businesses).where(and(eq(s.businesses.id, subject.id), eq(s.businesses.review, 'accepted'))).for('key share')
+    : await t.select({ name: s.entities.name }).from(s.entities).where(and(eq(s.entities.id, subject.id), eq(s.entities.kind, 'external'), eq(s.entities.review, 'accepted'))).for('key share')
+  if (!parent) return fail('That portfolio entry is unavailable.')
+
+  const data = { ...parsed.data, url: parsed.data.url || null }
+  try {
+    const [saved] = await t.transaction(async (inner) => projectId
+      ? inner.update(s.portfolioProjects).set(data).where(and(eq(s.portfolioProjects.id, projectId), portfolioProjectScope(subject))).returning({ id: s.portfolioProjects.id })
+      : inner.insert(s.portfolioProjects).values({ id: crypto.randomUUID(), ...data, ...(subject.kind === 'business' ? { businessId: subject.id } : { entityId: subject.id }) }).returning({ id: s.portfolioProjects.id }))
+    if (!saved) return fail('That project is unavailable in this workspace.')
+  } catch (e) {
+    const pg = (e as { cause?: { code?: string; constraint_name?: string; constraint?: string } }).cause
+    if (pg?.code === '23505' && (pg.constraint_name ?? pg.constraint)?.startsWith('portfolio_projects_')) return fail('A project with that name already exists in this workspace.')
+    throw e
+  }
+
+  await audit(t, { actor: 'founder', kind: 'decision', text: `Founder ${projectId ? 'updated' : 'added'} “${data.name}” in ${parent.name}` })
+  await bump(t)
+  return ok([{ text: projectId ? 'Project updated.' : 'Project added.', tone: 'success' }])
 }
 
 export async function setRoutineClient(t: Tx, id: string, clientId: ClientId | null): Promise<Result> {
