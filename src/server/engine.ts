@@ -1,5 +1,5 @@
 import 'server-only'
-import { currentUserId } from './session'
+import { currentUserId } from './actor'
 /**
  * Factory engine: the prototype's store logic (src/store.ts in prototype/), ported to run against
  * Postgres inside a transaction. Server actions, the tick route and the Factory MCP server all go
@@ -600,6 +600,14 @@ export async function saveBusinessChecks(t: Tx, subject: ProjectSubject, input: 
   const [open] = await t.select({ id: s.routineRuns.id }).from(s.routineRuns)
     .where(and(eq(s.routineRuns.routineId, routine.id), eq(s.routineRuns.status, 'running'))).limit(1)
   if (open) return fail('Wait for the current review to finish before changing its checks.')
+
+  if (subject.kind === 'business') {
+    const [goal] = await t.select({ checkId: s.businessGoals.checkId }).from(s.businessGoals)
+      .where(and(eq(s.businessGoals.businessId, subject.id), eq(s.businessGoals.status, 'active')))
+    if (goal && !parsed?.data?.some((check) => check.id === goal.checkId && check.enabled !== false && !check.onceAt)) {
+      return fail('Pause the business goal before removing its recurring check or restoring the standalone review.')
+    }
+  }
 
   let businessChecks: BusinessCheckState[] | null = routine.businessChecks
   if (parsed?.success) {
