@@ -1,4 +1,5 @@
 import type { BusinessCheckState } from '@/lib/business-routine'
+import type { BusinessGoalInput, BusinessGoalStatus } from '@/lib/business-goals'
 import type { PullRequestEvent } from '@/lib/pr-event'
 /**
  * Postgres schema for Startup Factory.
@@ -13,7 +14,7 @@ import type { PullRequestEvent } from '@/lib/pr-event'
  * - audit_log is append-only (a trigger in the migrations rejects UPDATE and DELETE).
  */
 import { sql } from 'drizzle-orm'
-import { bigserial, boolean, check, doublePrecision, index, integer, jsonb, pgTable, primaryKey, real, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core'
+import { bigserial, boolean, check, date, doublePrecision, index, integer, jsonb, pgTable, primaryKey, real, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core'
 import type { Autonomy, Business, EntityKind, Health, ProjectStatus, ReviewClass, Stage, TagRecordKind } from '@/data/core'
 import type { Claim, CriterionKey, OppStatus, WeeklyRecord } from '@/data/opportunities'
 import type { Approval, ExpStatus, Integration, McpServer } from '@/data/misc'
@@ -616,6 +617,40 @@ export const routineRuns = pgTable('routine_runs', {
   index('routine_runs_routine_idx').on(t.routineId, t.startedAt),
   index('routine_runs_event_idx').on(t.routineId, t.prEventKey).where(sql`${t.prEventKey} IS NOT NULL`),
 ])
+
+/** One founder-defined goal per business. Metric observations are entered by the founder. */
+export const businessGoals = pgTable('business_goals', {
+  businessId: text().primaryKey().references(() => businesses.id, { onDelete: 'cascade' }),
+  title: text().notNull(),
+  offer: text().notNull(),
+  metricLabel: text().notNull(),
+  targetValue: doublePrecision().notNull(),
+  deadline: date().notNull(),
+  checkId: text(),
+  sources: jsonb().$type<BusinessGoalInput['sources']>().notNull(),
+  allowInternalDraft: boolean().notNull().default(false),
+  baseline: jsonb().$type<NonNullable<BusinessGoalInput['baseline']>>(),
+  latest: jsonb().$type<NonNullable<BusinessGoalInput['latest']>>(),
+  status: text().$type<BusinessGoalStatus>().notNull().default('draft'),
+  revision: integer().notNull().default(1),
+  updatedAt: created(),
+}, (t) => [
+  check('business_goals_status', sql`${t.status} IN ('draft', 'active', 'paused')`),
+  check('business_goals_active_check', sql`${t.status} <> 'active' OR ${t.checkId} IS NOT NULL`),
+  check('business_goals_revision', sql`${t.revision} > 0`),
+])
+
+/** A completed goal cycle belongs to one claimed routine run, including on retries. */
+export const businessGoalCycles = pgTable('business_goal_cycles', {
+  runId: text().primaryKey().references(() => routineRuns.id, { onDelete: 'cascade' }),
+  businessId: text().notNull().references(() => businessGoals.businessId, { onDelete: 'cascade' }),
+  revision: integer().notNull(),
+  priorRunId: text().references(() => routineRuns.id, { onDelete: 'set null' }),
+  summary: text().notNull(),
+  nextAction: text().notNull(),
+  draft: text(),
+  createdAt: created(),
+}, (t) => [index('business_goal_cycles_business_idx').on(t.businessId, t.createdAt)])
 
 /** One row per runner check-in (the hourly check_in call), so the factory can tell when a runner goes quiet. */
 export const runnerCheckins = pgTable('runner_checkins', {
