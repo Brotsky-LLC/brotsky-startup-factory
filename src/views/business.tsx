@@ -6,6 +6,7 @@ import { ArrowRight, Check, CircleDashed, ExternalLink, ImageUp, Pause, Pencil, 
 import { AgentChip, ClientBadge, AIBrief, AutonomyBadge, AutonomyPicker, BasisBadge, BizMark, BizName, DL, Empty, HealthDot, KindBadge, PageHeader, StageBadge, Stat, StatGrid, StatusDot } from '@/components/common'
 import { runProgress } from '@/components/Workflow'
 import { BusinessChecklist } from '@/components/business-checklist'
+import { BusinessGoalCard, type BusinessGoalData } from '@/components/business-goal'
 import { RecordTags, TagFilter } from '@/components/record-tags'
 import { Badge, type BadgeVariant } from '@/components/kit/badge'
 import { Button, buttonVariants } from '@/components/kit/button'
@@ -406,7 +407,7 @@ function BizIconEditor({ biz }: { biz: Business }) {
   </Dialog>
 }
 
-export function BusinessWorkspace() {
+export function BusinessWorkspace({ goalData, renderedAt }: { goalData: BusinessGoalData | null; renderedAt: string }) {
   const { route, businesses, entities, nav, moveStage, updateBiz, experiments, agents, updateAgent, playbooks, executePlaybook, runs, knowledge, scenario, toast, set, requestSunset, settings } = useStore()
   const demo = useDemo()
   const b = businesses.find((x) => x.id === route.bizId)
@@ -452,7 +453,10 @@ export function BusinessWorkspace() {
         <TabsContent value="Projects"><ProjectsPanel subject={{ id: b.id, kind: 'business' }} /></TabsContent>
 
         <TabsContent value="Overview">
-          {b.kind !== 'proposed' && <BusinessChecklist subject={{ id: b.id, kind: 'business' }} />}
+          <div className="mb-3 space-y-3">
+            {b.kind !== 'proposed' && <BusinessChecklist subject={{ id: b.id, kind: 'business' }} />}
+            {goalData && <BusinessGoalCard businessId={b.id} businessName={b.name} businessUrl={b.url} data={goalData} renderedAt={renderedAt} />}
+          </div>
           <div className="mb-3"><RecordTags kind="business" id={b.id} name={b.name} /></div>
           <StatGrid>
             <Stat label="MRR" value={sim && isCommercial(b) ? usd(simMrr(b)) : b.kind === 'internal' ? 'n/a' : b.revenueConnected ? usd(b.mrr) : '—'} basis={b.kind === 'internal' ? undefined : sim && isCommercial(b) ? 'sim' : b.revenueConnected ? 'actual' : 'unknown'} sub={b.kind === 'internal' ? 'Not a commercial product' : undefined} />
