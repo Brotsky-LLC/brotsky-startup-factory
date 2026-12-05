@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation'
 import { connection } from 'next/server'
+import { getVercelDeploymentIdentity } from '@brotskyllc/vercel-deployment-refresh/server'
 import { AppShell } from '@/components/AppShell'
 import { PromptThisSpot } from '@/components/PromptThisSpot'
 import { StoreProvider } from '@/components/StoreProvider'
@@ -15,7 +16,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   return (
     <StoreProvider snapshot={snapshot} prefs={prefs} mcpUrl={mcpUrl} publicMcpUrl={publicMcpUrl} auth={auth} role={role} realtime={realtime}>
       <PromptThisSpot>
-        <AppShell>{children}</AppShell>
+        <AppShell deployment={getVercelDeploymentIdentity(process.env)}>{children}</AppShell>
       </PromptThisSpot>
     </StoreProvider>
   )
