@@ -56,6 +56,9 @@ export async function validateRoutineAction(t: Tx, a: RoutineAction): Promise<{ 
     if (!r) invalid(`No routine with id "${a.routineId}".`)
     if (r.id === SETUP_ROUTINE.id) invalid('Company setup is managed by onboarding and cannot be changed or removed over the MCP.')
     if (r.state !== 'adopted') invalid(`“${r.name}” is a template, not an adopted routine. Use propose_routine to create a routine from scratch, or ask the founder to adopt the template.`)
+    if (r.businessChecksActive && (a.kind === 'routine.remove' || Object.keys(a.fields).some((key) => a.fields[key as keyof RoutineFields] !== undefined && key !== 'enabled'))) {
+      invalid('Manage this consolidated routine on its business page.')
+    }
     current = r
   }
   if (a.kind === 'routine.remove') return { current, title: `Remove routine “${current!.name}”`, lines: [BUILT_IN.has(current!.id) ? 'Returns the built-in routine to the template library (it stops running).' : 'Deletes the routine. Its run history stays.'] }

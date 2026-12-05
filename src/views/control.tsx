@@ -219,13 +219,13 @@ function RoutineSetup() {
   // Read once per mount: "due" is coarse (runners check in hourly), and the page refreshes on every change.
   const [now] = React.useState(() => Date.now())
   const openRun = (id: string) => routineRuns.find((x) => x.routineId === id && x.status === 'running')
-  const dueNow = routines.filter((r) => r.enabled && r.nextDueAt && new Date(r.nextDueAt).getTime() <= now && !openRun(r.id)).length
+  const dueNow = routines.filter((r) => r.id !== 'r-pr' && r.enabled && r.nextDueAt && new Date(r.nextDueAt).getTime() <= now && !openRun(r.id)).length
   const runnerPrompt = buildRunnerPrompt(settings.companyName)
   const selClient = sel ? routineClient[sel.id] : null
   const client = selClient ? AI_CLIENTS.find((c) => c.id === selClient) ?? null : null
   const selAccount = clientAccounts.find((a) => a.id === sel?.accountId)
   const scheduled = client ? canSchedule(client.id) : false
-  const spec = sel ? ROUTINE_SPEC[sel.id] : null
+  const spec = sel ? sel.spec ?? ROUTINE_SPEC[sel.id] : null
   const role = sel ? AGENTS.find((a) => a.id === sel.agentId)?.role ?? 'agent' : ''
   const prompt = sel ? routinePrompt(sel, role) : ''
   const options = [{ value: '', label: 'Unassigned' }, ...clients.flatMap((c) => [
@@ -269,18 +269,23 @@ function RoutineSetup() {
             const live = openRun(r.id)
             const liveState = live ? RUN_STATE[live.state ?? 'working'] : null
             const outcome = r.lastOutcome ? OUTCOME[r.lastOutcome] : null
-            const overdue = r.enabled && r.nextDueAt && new Date(r.nextDueAt).getTime() <= now
+            const overdue = r.id !== 'r-pr' && r.enabled && r.nextDueAt && new Date(r.nextDueAt).getTime() <= now
             return { c, isSet, off, manual, cadence, live, liveState, outcome, overdue }
           }
           const cols: DataColumn<typeof routines[number]>[] = [
             { key: 'enabled', header: 'On', render: (_, r) => <Switch checked={r.enabled} onCheckedChange={(v) => { updateRoutine(r.id, { enabled: v }); toast(`${r.name} ${v ? 'resumed' : 'paused'}. start_run now answers ${v ? 'go' : 'stop'}.`, 'info') }} aria-label={`Enable ${r.name}`} /> },
-            { key: 'name', header: 'Routine', className: 'font-medium', render: (_, r) => <>{r.name}<div className="text-[11px] font-normal text-muted-foreground">{ROUTINE_SPEC[r.id]?.tools.length ?? 2} tools · {r.scope}</div></> },
+            { key: 'name', header: 'Routine', className: 'font-medium', render: (_, r) => <>{r.name}<div className="text-[11px] font-normal text-muted-foreground">{r.spec?.tools.length ?? ROUTINE_SPEC[r.id]?.tools.length ?? 2} tools · {r.scope}</div></> },
             { key: 'agentId', header: 'Role', render: (_, r) => <AgentChip id={r.agentId} className="text-xs" /> },
             { key: 'accountId', header: 'Runs in', render: (_, r) => <Select ariaLabel={`AI client for ${r.name}`} className="h-7 w-44 text-xs" value={r.accountId ?? routineClient[r.id] ?? ''} onChange={(v) => setClient(r.id, v)} options={options} /> },
-            { key: 'schedule', header: 'Schedule', className: 'text-xs', render: (_, r) => { const { manual, cadence, overdue } = info(r); return <>{manual ? 'On demand' : describeCadence(cadence)}{!manual && r.enabled && <div className={cn('text-[11px]', overdue ? 'text-warning' : 'text-muted-foreground')}>{r.nextDueAt ? `${overdue ? 'Due since' : 'Next'} ${fmtWhen(r.nextDueAt)}` : cadence.kind === 'manual' ? '' : 'Next due set at the next check-in'}</div>}</> } },
-            { key: 'status', header: 'Status', render: (_, r) => { const { c, off, manual, live, liveState, overdue } = info(r); return !c ? <Badge variant="warning">Unassigned: will not run</Badge> : off ? <Badge variant="danger">Disconnected</Badge> : !r.enabled ? <Badge variant="default">Paused</Badge> : liveState ? <div><Badge variant={liveState.variant}>{liveState.label}</Badge>{(live?.blockedOn || live?.currentStep) && <div className="mt-0.5 max-w-52 truncate text-[11px] text-muted-foreground" title={live.blockedOn ?? live.currentStep}>{live.blockedOn ?? live.currentStep}</div>}</div> : manual ? <Badge variant="info">On demand</Badge> : overdue ? <Badge variant="warning">Due</Badge> : <Badge variant="success">Scheduled</Badge> } },
+            { key: 'schedule', header: 'Schedule', className: 'text-xs', render: (_, r) => { const { manual, cadence, overdue } = info(r); return <>{r.id === 'r-pr' ? 'GitHub events' : manual ? 'On demand' : r.businessChecksActive ? 'Per-check schedules' : describeCadence(cadence)}{r.id !== 'r-pr' && !manual && r.enabled && <div className={cn('text-[11px]', overdue ? 'text-warning' : 'text-muted-foreground')}>{r.nextDueAt ? `${overdue ? 'Due since' : 'Next'} ${fmtWhen(r.nextDueAt)}` : cadence.kind === 'manual' ? '' : 'Next due set at the next check-in'}</div>}</> } },
+            { key: 'status', header: 'Status', render: (_, r) => { const { c, off, manual, live, liveState, overdue } = info(r); return !c ? <Badge variant="warning">Unassigned: will not run</Badge> : off ? <Badge variant="danger">Disconnected</Badge> : !r.enabled ? <Badge variant="default">Paused</Badge> : liveState ? <div><Badge variant={liveState.variant}>{liveState.label}</Badge>{(live?.blockedOn || live?.currentStep) && <div className="mt-0.5 max-w-52 truncate text-[11px] text-muted-foreground" title={live.blockedOn ?? live.currentStep}>{live.blockedOn ?? live.currentStep}</div>}</div> : manual ? <Badge variant="info">On demand</Badge> : overdue ? <Badge variant="warning">Due</Badge> : r.id === 'r-pr' ? <Badge variant="info">Event driven</Badge> : !r.nextDueAt && r.businessChecksActive ? <Badge variant="default">No upcoming checks</Badge> : <Badge variant="success">Scheduled</Badge> } },
             { key: 'lastRun', header: 'Last run', className: 'text-xs text-muted-foreground', render: (_, r) => { const { outcome } = info(r); return <>{fmtWhen(r.lastRun)}{outcome && <div className="mt-0.5"><Badge variant={outcome.variant}>{outcome.label}</Badge></div>}</> } },
-            { key: 'actions', header: '', className: 'text-right', render: (_, r) => { const { c, isSet } = info(r); return <Button variant="ghost" size="xs" disabled={!c} onClick={() => setSelId(r.id)}>{isSet ? 'View setup' : 'Details'}<ArrowRight /></Button> } },
+            { key: 'lastVerifiedRun', header: 'Verified trigger', className: 'text-xs', render: (_, r) => {
+              const run = r.lastVerifiedRun
+              if (!run) return <span className="text-muted-foreground">No verified run</span>
+              return <>{fmtWhen(run.at)}<div className="text-muted-foreground">{run.source === 'runner' ? 'Hourly runner' : 'GitHub'} · {OUTCOME[run.outcome]?.label ?? run.outcome}</div></>
+            } },
+            { key: 'actions', header: '', className: 'text-right', render: (_, r) => { const { c, isSet } = info(r); return <Button variant="ghost" size="xs" disabled={!c} onClick={() => setSelId(r.id)}>{r.businessChecksActive ? 'Runner details' : isSet ? 'View setup' : 'Details'}<ArrowRight /></Button> } },
           ]
           return cols
         })()} />)}
@@ -290,33 +295,33 @@ function RoutineSetup() {
       <Dialog open={!!sel} onOpenChange={(o) => !o && setSelId(null)}>
         {sel && client && spec && (
           <SheetContent className="w-full max-w-xl">
-            <DialogHeader><DialogTitle className="text-base">Set up “{sel.name}”</DialogTitle><DialogDescription>Use {client.name}{selAccount && ` · ${selAccount.name}`}. {scheduled ? `Create the schedule in ${client.name}.` : 'Paste the instructions into a chat to run on demand.'}</DialogDescription></DialogHeader>
+            <DialogHeader><DialogTitle className="text-base">Set up “{sel.name}”</DialogTitle><DialogDescription>Use {client.name}{selAccount && ` · ${selAccount.name}`}. {sel.businessChecksActive ? 'This business uses the shared hourly runner.' : scheduled ? `Create the schedule in ${client.name}.` : 'Paste the instructions into a chat to run on demand.'}</DialogDescription></DialogHeader>
             <DialogBody className="space-y-4">
-              <DL rows={[['Role', <AgentChip id={sel.agentId} />], ['Runs in', selAccount ? `${client.name} · ${selAccount.name}` : <ClientBadge id={client.id} />], ['Trigger', scheduled ? spec.when : 'On demand'], ['Autonomy', <AutonomyBadge level={sel.autonomy} />], ['Changes', spec.writes], ['Reports to', sel.notify]]} />
+              <DL rows={[['Role', <AgentChip id={sel.agentId} />], ['Runs in', selAccount ? `${client.name} · ${selAccount.name}` : <ClientBadge id={client.id} />], ['Trigger', sel.businessChecksActive ? 'Per-check schedules' : scheduled ? spec.when : 'On demand'], ['Autonomy', <AutonomyBadge level={sel.autonomy} />], ['Changes', spec.writes], ['Reports to', sel.notify]]} />
               <section>
                 <div className="label-caps mb-1.5">Step 1 · Connect {client.name} to the factory</div>
                 <p className="mb-1.5 text-[12.5px]">{client.connect}</p>
                 <ConnectInstructions id={client.id} />
                 <p className="mt-1 flex items-start gap-1.5 text-[11.5px] text-muted-foreground"><Lock className="mt-0.5 size-3 shrink-0" />Tokens are created under Clients and tokens, shown once and stored here only as a hash.</p>
               </section>
-              {scheduled && <section>
+              {scheduled && !sel.businessChecksActive && <section>
                 <div className="label-caps mb-1.5">Step 2 · Create the scheduled work</div>
                 <p className="text-[12.5px]">{client.schedule}</p>
                 <div className="mt-1.5 rounded-md border border-border bg-subtle px-2.5 py-1.5 text-[12.5px]"><span className="text-muted-foreground">{client.trigger}:</span> <b className="font-medium">{spec.when}</b></div>
               </section>}
               <section>
                 <div className="label-caps mb-1.5">Step {scheduled ? 3 : 2} · Paste these instructions</div>
-                <Code text={prompt} label="Copy prompt" />
+                <Code text={sel.businessChecksActive ? runnerPrompt : prompt} label={sel.businessChecksActive ? 'Copy runner prompt' : 'Copy prompt'} />
               </section>
               <section>
                 <div className="label-caps mb-1.5">Tools this routine may call</div>
-                <div className="flex flex-wrap gap-1">{spec.tools.map((t) => { const def = ALL_TOOLS.find((x) => x.name === t); return <span key={t} className="inline-flex items-center gap-1 rounded border border-border bg-subtle px-1.5 py-0.5 font-mono text-[11px]">{def && <span className={cn('size-1.5 rounded-full', def.mode === 'read' ? 'bg-info' : def.mode === 'write' ? 'bg-primary' : 'bg-warning')} />}{t}</span> })}</div>
+                <div className="flex flex-wrap gap-1">{(sel.businessChecksActive ? ['check_in', 'start_run', 'get_business', 'search_knowledge', 'set_run_status', 'log_run_step', 'finish_run'] : spec.tools).map((t) => { const def = ALL_TOOLS.find((x) => x.name === t); return <span key={t} className="inline-flex items-center gap-1 rounded border border-border bg-subtle px-1.5 py-0.5 font-mono text-[11px]">{def && <span className={cn('size-1.5 rounded-full', def.mode === 'read' ? 'bg-info' : def.mode === 'write' ? 'bg-primary' : 'bg-warning')} />}{t}</span> })}</div>
                 <p className="mt-1.5 text-[11.5px] text-muted-foreground">start_run hands {client.name} this list. Any other tool is refused for this run, even if {client.name} tries it.</p>
               </section>
               {selAccount && !selAccount.write && <p className="rounded-md border border-border p-2.5 text-xs text-muted-foreground">This account is read-only. It can track a run, but tools that save results or request approval will be refused.</p>}
               <div className="rounded-md border border-dashed border-border-strong px-2.5 py-2 text-[12px] text-muted-foreground"><b className="font-medium text-foreground">Check before relying on it.</b> {client.caveat}</div>
-              {scheduled && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-                <span className="text-[12px] text-muted-foreground">{routineSetup[sel.id] ? 'Marked as set up. The factory expects the next run on schedule.' : 'Not set up yet. The factory will not expect runs.'}</span>
+              {scheduled && !sel.businessChecksActive && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+                <span className="text-[12px] text-muted-foreground">{routineSetup[sel.id] ? 'Marked as set up by an operator. See Verified trigger for execution evidence.' : 'Not set up yet. The factory will not expect runs.'}</span>
                 <Button size="sm" variant={routineSetup[sel.id] ? 'outline' : 'default'} onClick={() => { mark(sel.id, !routineSetup[sel.id]); toast(routineSetup[sel.id] ? 'Marked as not set up' : `${sel.name} marked as set up in ${client.name}`, routineSetup[sel.id] ? 'info' : 'success') }}>{routineSetup[sel.id] ? 'Mark as not set up' : <><Check />I have set this up</>}</Button>
               </div>}
             </DialogBody>
@@ -457,7 +462,7 @@ function RunsAndCalls() {
         {routineRuns.length === 0 ? <div className="p-3.5"><Empty title="No runs yet">When an AI client calls start_run at {mcpUrl()}, its run appears here with every step it logged.</Empty></div> : (
           <div className="max-h-[560px] overflow-y-auto">{routineRuns.map((r) => (
             <div key={r.id} className="border-b border-border px-3.5 py-2.5 last:border-0">
-              <div className="flex flex-wrap items-center gap-2 text-[12.5px]">{isClient(r.clientId) ? <ClientBadge id={r.clientId} /> : <span className="text-xs">{r.clientId}</span>}{r.accountId && <span>{accountName(r.accountId)}</span>}<span className="font-medium">{routineName(r.routineId)}</span>{r.status === 'running' ? <Badge variant={RUN_STATE[r.state ?? 'working'].variant}>{RUN_STATE[r.state ?? 'working'].label}</Badge> : r.outcome && OUTCOME[r.outcome] ? <Badge variant={OUTCOME[r.outcome].variant}>{OUTCOME[r.outcome].label}</Badge> : <Badge variant={r.status === 'finished' ? 'success' : 'danger'}>{r.status}</Badge>}{r.status === 'abandoned' && <Badge variant="danger">Abandoned</Badge>}<span className="font-mono text-[11px] text-muted-foreground">{r.id} · L{r.autonomy}</span><span className="ml-auto font-mono text-[11px] text-muted-foreground">{new Date(r.startedAt).toLocaleString()}</span></div>
+              <div className="flex flex-wrap items-center gap-2 text-[12.5px]">{isClient(r.clientId) ? <ClientBadge id={r.clientId} /> : <span className="text-xs">{r.clientId}</span>}{r.accountId && <span>{accountName(r.accountId)}</span>}<span className="font-medium">{routineName(r.routineId)}</span>{r.prEvent && <a className="text-xs text-primary underline" href={`https://github.com/${r.prEvent.repository}/pull/${r.prEvent.number}`}>{r.prEvent.repository} #{r.prEvent.number} · {r.prEvent.head_sha.slice(0, 7)}</a>}{r.status === 'running' ? <Badge variant={RUN_STATE[r.state ?? 'working'].variant}>{RUN_STATE[r.state ?? 'working'].label}</Badge> : r.outcome && OUTCOME[r.outcome] ? <Badge variant={OUTCOME[r.outcome].variant}>{OUTCOME[r.outcome].label}</Badge> : <Badge variant={r.status === 'finished' ? 'success' : 'danger'}>{r.status}</Badge>}{r.status === 'abandoned' && <Badge variant="danger">Abandoned</Badge>}<span className="font-mono text-[11px] text-muted-foreground">{r.id} · L{r.autonomy}</span><span className="ml-auto font-mono text-[11px] text-muted-foreground">{new Date(r.startedAt).toLocaleString()}</span></div>
               {r.status === 'running' && (r.blockedOn || r.currentStep) && <p className={cn('mt-1 text-[12px] leading-snug', r.state === 'blocked' && 'text-danger')}>{r.state === 'blocked' ? `Blocked: ${r.blockedOn}${r.needs ? ` · needs ${r.needs.replace('_', ' ')}` : ''}` : r.currentStep}{r.progress != null && ` · ${r.progress}%`}{r.statusAt && <span className="text-muted-foreground"> · updated {new Date(r.statusAt).toLocaleTimeString()}</span>}</p>}
               {r.summary && <Markdown className="mt-1 text-[12px] leading-snug">{r.summary}</Markdown>}
               {r.nextNote && <p className="mt-1 text-[11.5px] leading-snug text-muted-foreground">Note for next run: <InlineMarkdown>{r.nextNote}</InlineMarkdown></p>}
@@ -479,9 +484,8 @@ function RunsAndCalls() {
 }
 
 export function AIControl() {
-  const { routines, routineSetup, clients, businesses, settings } = useStore()
+  const { routines, routineSetup, clients, settings } = useStore()
   const demo = settings.mode === 'demo'
-  const apis = knownSum(businesses.filter((b) => b.costs).map((b) => b.costs!.ai))
   const [tab, setTab] = React.useState(() => (clients.some((c) => c.tokens.length) ? 'accounts' : 'clients'))
   return (
     <>
@@ -490,7 +494,7 @@ export function AIControl() {
         <Stat label="Metered agent spend" value="$0" sub="Agent work runs inside your AI plans" />
         <Stat label="AI clients connected" value={`${clients.filter((c) => c.lastSeenAt && c.connected).length} of ${clients.length}`} basis={demo ? 'sim' : undefined} sub="Connected means it has called the factory" />
         <Stat label="Factory tools" value={ALL_TOOLS.length} sub={`${ALL_TOOLS.filter((t) => t.mode === 'read').length} read, ${ALL_TOOLS.filter((t) => t.mode === 'write').length} write, ${ALL_TOOLS.filter((t) => t.mode === 'propose').length} ask first`} />
-        <Stat label="Routines set up" value={`${routines.filter((r) => routineSetup[r.id]).length} of ${routines.length}`} basis={demo ? 'sim' : undefined} tone={routines.some((r) => !routineSetup[r.id]) ? 'warning' : undefined} sub={apis === null ? 'Product API costs not recorded' : `Product APIs still metered: ${usd(apis)} / mo`} />
+        <Stat label="Routines set up" value={`${routines.filter((r) => routineSetup[r.id]).length} of ${routines.length}`} basis={demo ? 'sim' : undefined} tone={routines.some((r) => !routineSetup[r.id]) ? 'warning' : undefined} sub={`${routines.filter((r) => r.lastVerifiedRun).length} with a verified runner or GitHub run`} />
       </div>
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList><TabsTrigger value="accounts">Accounts</TabsTrigger><TabsTrigger value="how">How it works</TabsTrigger><TabsTrigger value="data">Data access</TabsTrigger><TabsTrigger value="routines">Routine setup</TabsTrigger><TabsTrigger value="clients">Clients and tokens</TabsTrigger><TabsTrigger value="runs">Runs and tool calls</TabsTrigger></TabsList>

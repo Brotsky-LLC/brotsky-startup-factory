@@ -9,7 +9,7 @@ import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
 import * as s from '@/db/schema'
 import { STAGES, type Stage } from '@/data/core'
-import { audit, bump, logActivity, stageGate, uid, type Result, type Tx } from './engine'
+import { audit, bump, ensureBusinessReview, logActivity, stageGate, uid, type Result, type Tx } from './engine'
 import { hueOf, idTaken, initials, nextSort, slug } from './setup'
 import { currentUserId } from './session'
 
@@ -63,6 +63,7 @@ export async function addRecord<K extends ManualKind>(t: Tx, kind: K, raw: unkno
       budget: i.budget ?? null, costs, costsBasis: costs ? i.costsBasis! : null, revenueConnected: false, mrr: null, customers: null, founderHours: null,
       agentIds: [], blockers: [], nextAction: '', ageDays: null, objectives: [], risks: [], growth: null, eng: null, sim: null, simulated: false, internalSavingsHrs: null, ...now,
     })
+    if (i.kind !== 'proposed') await ensureBusinessReview(t, { id, kind: 'business', name: i.name })
     for (const [category, amount] of Object.entries(given)) await t.insert(s.costEntries).values({ biz: id, category, amount, basis: i.costsBasis!, note: 'Entered by the founder during setup', source: 'founder' })
     await done(t, actorLabel, `added the business “${i.name}” (${i.kind}, ${i.stage})`, id)
     return ok(`${i.name} added.`)
@@ -73,6 +74,7 @@ export async function addRecord<K extends ManualKind>(t: Tx, kind: K, raw: unkno
     if (!id) return fail('Give the organization a name with letters or digits.')
     if (await idTaken(t, id)) return fail(`Something called “${i.name}” already exists.`)
     await t.insert(s.entities).values({ id, sortOrder: await nextSort(t, s.entities), name: i.name, kind: i.kind, url: null, mark: initials(i.name), hue: hueOf(i.name), tagline: '', description: i.description, ...now })
+    if (i.kind === 'external') await ensureBusinessReview(t, { id, kind: 'external', name: i.name })
     await done(t, actorLabel, `added the organization “${i.name}” (${i.kind})`)
     return ok(`${i.name} added.`)
   }
