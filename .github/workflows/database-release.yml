@@ -43,3 +43,5 @@ jobs:
         run: bash scripts/vercel-build.sh
       - name: Verify the migration can run again
         run: npm run db:migrate
+      - name: Verify two business goal runs
+        run: node --conditions=react-server --import tsx scripts/business-goal-smoke.ts
