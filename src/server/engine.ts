@@ -850,7 +850,8 @@ export async function duplicatePlaybook(t: Tx, id: string): Promise<Result<strin
   const [pb] = await t.select().from(s.playbooks).where(eq(s.playbooks.id, id))
   if (!pb) return { ok: false, toasts: [] }
   const nid = uid('pb')
-  await t.insert(s.playbooks).values({ ...pb, id: nid, sortOrder: pb.sortOrder + 1000, name: `${pb.name} (copy)`, version: 'v0.1 draft', runs: [] })
+  // The copy is part of the company like the original, so it shows on the Playbooks page.
+  await t.insert(s.playbooks).values({ ...pb, id: nid, sortOrder: pb.sortOrder + 1000, name: `${pb.name} (copy)`, version: 'v0.1 draft', runs: [], lessons: [], state: 'adopted', suggestedBy: null })
   await bump(t)
   return ok([{ text: 'Playbook duplicated as a draft', tone: 'success' }], nid)
 }
@@ -858,7 +859,7 @@ export async function duplicatePlaybook(t: Tx, id: string): Promise<Result<strin
 export async function addPlaybook(t: Tx): Promise<Result<string>> {
   const id = uid('pb')
   const [maxSort] = await t.select({ m: sql<number>`coalesce(max(${s.playbooks.sortOrder}), 0)::int` }).from(s.playbooks)
-  await t.insert(s.playbooks).values({ id, sortOrder: maxSort.m + 1, name: 'Untitled playbook', category: 'Operate', version: 'v0.1 draft', autonomy: 2, description: 'Describe what this playbook standardizes.', inputs: [{ key: 'scope', label: 'Scope', value: 'One business' }], steps: [{ id: 's1', name: 'First step', group: 'Playbook', agentId: 'ops', deps: [], dur: 3, cost: 0 }], success: ['Define a measurable outcome'], failure: 'Escalate to the founder', retry: 'Retry once, then escalate', runs: [], lessons: [] })
+  await t.insert(s.playbooks).values({ id, sortOrder: maxSort.m + 1, name: 'Untitled playbook', category: 'Operate', version: 'v0.1 draft', autonomy: 2, description: 'Describe what this playbook standardizes.', inputs: [{ key: 'scope', label: 'Scope', value: 'One business' }], steps: [{ id: 's1', name: 'First step', group: 'Playbook', agentId: 'ops', deps: [], dur: 3, cost: 0 }], success: ['Define a measurable outcome'], failure: 'Escalate to the founder', retry: 'Retry once, then escalate', runs: [], lessons: [], state: 'adopted' })
   await bump(t)
   return ok([], id)
 }

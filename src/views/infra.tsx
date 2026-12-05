@@ -3,7 +3,7 @@ import { AGENTS, HISTORY, INTEGRATIONS, KNOWLEDGE_TYPES, MCP_SERVERS, MONTHS_PAS
 import * as React from 'react'
 import { addEdge, Background, Controls, Handle, MarkerType, MiniMap, Position, ReactFlow, useEdgesState, useNodesState, type Connection, type Edge, type Node, type NodeProps } from '@xyflow/react'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip as RTooltip, XAxis, YAxis } from 'recharts'
-import { ArrowRight, Check, Copy, GitBranch, Hand, OctagonX, Play, Plus, RotateCcw, Search, Sparkles, Trash2, Wand2 } from 'lucide-react'
+import { ArrowRight, Bot, Check, Copy, GitBranch, Hand, Library, OctagonX, Play, Plus, RotateCcw, Search, Sparkles, Trash2, Wand2 } from 'lucide-react'
 import { AgentChip, AIBrief, AutonomyBadge, AutonomyPicker, AXIS, BasisBadge, BizMark, BizName, ChartTip, DL, Empty, GRID, KindBadge, Legend, PageHeader, Segmented, Stat, StatusDot } from '@/components/common'
 import { Tooltip } from '@/components/kit/tooltip'
 import { RecordTags, TagFilter } from '@/components/record-tags'
@@ -25,6 +25,7 @@ import { autonomyScore, hasHistory } from '@/lib/metrics'
 import { cn, uid, usd } from '@/lib/utils'
 import { useStore } from '@/store'
 import { InlineMarkdown, Markdown } from '@/components/markdown'
+import * as Act from '@/app/actions'
 
 /* ---------------------------------- Ecosystem ---------------------------------- */
 type RelType = 'ownership' | 'infrastructure' | 'data' | 'marketing' | 'external'
@@ -214,18 +215,77 @@ function PlaybookEditor({ pb }: { pb: Playbook }) {
 }
 
 export function Playbooks() {
-  const { playbooks, library, _router } = useStore()
+  const { playbooks } = useStore()
   if (playbooks.length) return <PlaybookWorkspace />
   return (
     <>
       <PageHeader title="Playbooks" desc="Standard operating procedures that agents execute. Every run records what it cost and what it taught, and proposes changes to the next version." />
-      <Empty title="No playbooks adopted">{library.playbooks.length} built-in playbooks are available as templates. Adopt the ones that fit in setup, or create your own there later. <button className="underline" onClick={() => _router.push('/onboarding?step=5')}>Choose playbooks</button></Empty>
+      <Card>
+        <CardHeader><CardTitle>Start from a template</CardTitle><span className="text-[12px] text-muted-foreground">Adopt the procedures that fit your company, or start from a blank one.</span></CardHeader>
+        <PlaybookLibrary />
+      </Card>
     </>
   )
 }
 
+/** The built-in playbook templates, adoptable in place. */
+function PlaybookLibrary({ onAdopted, hideAdopted }: { onAdopted?: (id: string) => void; hideAdopted?: boolean }) {
+  const { library, call } = useStore()
+  const [busy, setBusy] = React.useState<string | null>(null)
+  const items = library.playbooks.filter((p) => !hideAdopted || p.state !== 'adopted').sort((a, b) => Number(b.state === 'suggested') - Number(a.state === 'suggested'))
+  const adopt = async (id: string) => {
+    setBusy(id)
+    const r = await call(Act.setTemplateAction('playbook', id, true))
+    setBusy(null)
+    if (r?.ok) onAdopted?.(id)
+  }
+  const blank = async () => {
+    setBusy('blank')
+    const id = await useStore.getState().addPlaybook()
+    setBusy(null)
+    if (id) onAdopted?.(id)
+  }
+  return (
+    <CardContent className="py-0">
+      <ul className="divide-y divide-border">
+        {items.map((p) => (
+          <li key={p.id} className="flex items-center gap-3 py-2.5 text-[12.5px]">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5 font-medium">{p.name}<Badge variant="outline">{p.category}</Badge>{p.state === 'suggested' && <Badge variant="info">Suggested</Badge>}</div>
+              {p.description && <div className="line-clamp-2 text-[12px] text-muted-foreground">{p.description}</div>}
+            </div>
+            {p.state === 'adopted' ? <Badge variant="success"><Check />Adopted</Badge> : <Button size="xs" variant="outline" disabled={busy !== null} onClick={() => void adopt(p.id)}><Plus />{busy === p.id ? 'Adopting…' : 'Adopt'}</Button>}
+          </li>
+        ))}
+        {items.length === 0 && <li className="py-3 text-[12.5px] text-muted-foreground">Every built-in playbook is adopted.</li>}
+        <li className="flex items-center gap-3 py-2.5 text-[12.5px]">
+          <div className="min-w-0 flex-1"><div className="font-medium">Blank playbook</div><div className="text-[12px] text-muted-foreground">Write your own procedure step by step.</div></div>
+          <Button size="xs" variant="outline" disabled={busy !== null} onClick={() => void blank()}><Plus />{busy === 'blank' ? 'Creating…' : 'Create'}</Button>
+        </li>
+      </ul>
+    </CardContent>
+  )
+}
+
+/** The instructions a founder pastes into an AI client to run a playbook there. */
+function playbookPrompt(pb: Playbook, target: string) {
+  const inputs = pb.inputs.map((i) => `- ${i.label}: ${i.value}`).join('\n')
+  return [
+    `Run the Startup Factory playbook “${pb.name}” (${pb.version}) for ${target}.`,
+    '',
+    `1. Call the Startup Factory tool get_playbook with playbook_id "${pb.id}" and read every step, dependency and approval checkpoint.`,
+    `2. Work the steps in dependency order${inputs ? ' with these inputs:\n' + inputs : '.'}`,
+    '3. At each approval checkpoint, call request_approval and stop until get_approval_decision says it was approved. Never spend money, publish or change production without an approved request.',
+    `4. Success means: ${pb.success.join('; ') || 'the outcome described in the playbook'}.`,
+    `5. If something fails: ${pb.failure} Retry policy: ${pb.retry}.`,
+    '6. Finish with a short summary of what was done, what it cost and what should change in the next version of this playbook.',
+  ].join('\n')
+}
+
 function PlaybookWorkspace() {
-  const { playbooks, businesses, executePlaybook, duplicatePlaybook, updatePlaybook, runs, focusNodeId, set, toast, settings } = useStore()
+  const { playbooks, businesses, executePlaybook, duplicatePlaybook, updatePlaybook, runs, focusNodeId, set, toast, settings, call } = useStore()
+  const [libraryOpen, setLibraryOpen] = React.useState(false)
+  const [promptOpen, setPromptOpen] = React.useState(false)
   const demo = settings.mode === 'demo'
   const [selId, setSelId] = React.useState(focusNodeId && playbooks.some((p) => p.id === focusNodeId) ? focusNodeId : playbooks[0].id)
   React.useEffect(() => { if (focusNodeId && playbooks.some((p) => p.id === focusNodeId)) { setSelId(focusNodeId); set({ focusNodeId: null }) } }, [focusNodeId]) // eslint-disable-line
@@ -235,12 +295,33 @@ function PlaybookWorkspace() {
   const run = runs.find((r) => r.kind === 'playbook' && r.playbookId === pb.id)
   const cost = pb.steps.reduce((s, t) => s + t.cost, 0)
   const bump = () => { const m = pb.version.match(/v(\d+)\.(\d+)/); const v = m ? `v${m[1]}.${Number(m[2]) + 1}` : 'v1.0'; updatePlaybook(pb.id, { version: v }); toast(`Saved as ${v}`) }
-  const create = async () => { const id = await useStore.getState().addPlaybook(); if (id) setSelId(id) }
+  const create = async () => { const id = await useStore.getState().addPlaybook(); if (id) { setSelId(id); toast('Blank playbook created') } }
+  const remove = async () => {
+    const r = await call(Act.setTemplateAction('playbook', pb.id, false))
+    if (r?.ok) { setSelId(playbooks.find((p) => p.id !== pb.id)?.id ?? ''); toast(`Removed “${pb.name}”. It is back in the template library.`) }
+  }
+  const targetName = target === 'portfolio' ? 'the whole portfolio' : businesses.find((b) => b.id === target)?.name ?? 'the portfolio'
+  const prompt = playbookPrompt(pb, targetName)
+  const copyPrompt = () => { try { void navigator.clipboard?.writeText(prompt).then(() => toast('Prompt copied. Paste it into a connected AI client.'), () => setPromptOpen(true)) } catch { setPromptOpen(true) } }
   return (
     <>
       <PageHeader title="Playbooks" desc="Standard operating procedures that agents execute. Every run records what it cost and what it taught, and proposes changes to the next version.">
+        <Button size="sm" variant="outline" onClick={() => setLibraryOpen(true)}><Library />Template library</Button>
         <Button size="sm" onClick={create}><Plus />New playbook</Button>
       </PageHeader>
+      <Dialog open={libraryOpen} onOpenChange={setLibraryOpen}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Playbook templates</DialogTitle><DialogDescription>Adopt a built-in procedure. You can edit it after adopting.</DialogDescription></DialogHeader>
+          <DialogBody className="p-0"><PlaybookLibrary hideAdopted onAdopted={(id) => { setSelId(id); setLibraryOpen(false) }} /></DialogBody>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={promptOpen} onOpenChange={setPromptOpen}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Run “{pb.name}” with an AI client</DialogTitle><DialogDescription>Paste this into Claude, ChatGPT, Cursor or another client connected to Startup Factory in AI Control.</DialogDescription></DialogHeader>
+          <DialogBody><Textarea aria-label="Playbook prompt" readOnly className="min-h-64 font-mono text-[11.5px]" value={prompt} onFocus={(e) => e.currentTarget.select()} /></DialogBody>
+          <DialogFooter><Button variant="outline" onClick={() => setPromptOpen(false)}>Close</Button><Button onClick={copyPrompt}><Copy />Copy</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
       <div className="grid gap-4 lg:grid-cols-[300px_1fr]">
         <Card className="self-start">
           <div className="border-b border-border p-2"><div className="relative"><Search className="absolute left-2 top-2.5 size-3.5 text-muted-foreground" /><Input id="pb-search" aria-label="Search playbooks" className="pl-7" placeholder="Search playbooks" value={q} onChange={(e) => setQ(e.target.value)} /></div></div>
@@ -250,13 +331,13 @@ function PlaybookWorkspace() {
           <Card>
             <CardHeader className="items-start">
               <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><Input id="pb-name" aria-label="Playbook name" className="h-8 w-auto min-w-64 border-transparent bg-transparent px-1 text-base font-semibold hover:border-border" value={pb.name} onChange={(e) => updatePlaybook(pb.id, { name: e.target.value })} /><Badge variant="outline" className="font-mono">{pb.version}</Badge><Badge>{pb.category}</Badge></div><p className="mt-0.5 px-1 text-xs text-muted-foreground">{pb.description}</p></div>
-              <div className="flex flex-wrap items-center gap-1.5"><Button variant="outline" size="sm" onClick={() => duplicatePlaybook(pb.id)}><Copy />Duplicate</Button><Button variant="outline" size="sm" onClick={bump}><GitBranch />Save new version</Button></div>
+              <div className="flex flex-wrap items-center gap-1.5"><Button variant="outline" size="sm" onClick={() => duplicatePlaybook(pb.id)}><Copy />Duplicate</Button><Button variant="outline" size="sm" onClick={bump}><GitBranch />Save new version</Button><Tooltip content="Remove from your playbooks. Built-in ones go back to the template library."><Button variant="ghost" size="sm" aria-label="Remove playbook" onClick={() => void remove()}><Trash2 /></Button></Tooltip></div>
             </CardHeader>
             <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-border px-3.5 py-2.5 text-xs">
               <span className="flex items-center gap-2 text-muted-foreground">Autonomy<AutonomyPicker value={pb.autonomy} onChange={(v) => updatePlaybook(pb.id, { autonomy: v })} /></span>
               <span className="text-muted-foreground">Estimated cost <b className="num font-mono text-foreground">${cost.toFixed(2)}</b></span>
               <span className="text-muted-foreground">Approval checkpoints <b className="num text-foreground">{pb.steps.filter((s) => s.approval).length}</b></span>
-              <span className="ml-auto flex items-center gap-2"><span className="text-muted-foreground">Execute against</span><Select ariaLabel="Target business" className="h-7 w-44 text-xs" value={target} onChange={setTarget} options={[{ value: 'portfolio', label: 'Whole portfolio' }, ...businesses.map((b) => ({ value: b.id, label: b.name }))]} />{demo ? <Button size="sm" onClick={() => executePlaybook(pb.id, target)}><Play />Execute</Button> : <Tooltip content="Playbooks run in your AI clients through routines. Simulated runs exist only with demo data."><span><Button size="sm" disabled><Play />Execute</Button></span></Tooltip>}</span>
+              <span className="ml-auto flex items-center gap-2"><span className="text-muted-foreground">Execute against</span><Select ariaLabel="Target business" className="h-7 w-44 text-xs" value={target} onChange={setTarget} options={[{ value: 'portfolio', label: 'Whole portfolio' }, ...businesses.map((b) => ({ value: b.id, label: b.name }))]} />{demo && <Button size="sm" variant="outline" onClick={() => executePlaybook(pb.id, target)}><Play />Simulate</Button>}<Button size="sm" onClick={() => setPromptOpen(true)}><Bot />Run with AI client</Button></span>
             </div>
             <CardContent>
               <Tabs defaultValue="workflow">
@@ -278,7 +359,7 @@ function PlaybookWorkspace() {
                     ]} /></div></section>
                   </div>
                 </TabsContent>
-                <TabsContent value="history">{pb.runs.length === 0 ? <Empty title="No runs yet">Execute this playbook against a business to create its first run.</Empty> : <div className="overflow-hidden rounded-md border border-border"><DataTable label="Playbook runs" data={pb.runs} columns={[
+                <TabsContent value="history">{pb.runs.length === 0 ? <Empty title="No runs recorded yet">{demo ? 'Simulate this playbook against a business to create its first run.' : 'Use “Run with AI client” to run it in a connected client. Lessons the client records appear in the Lessons tab.'}</Empty> : <div className="overflow-hidden rounded-md border border-border"><DataTable label="Playbook runs" data={pb.runs} columns={[
                   { key: 'when', header: 'When', className: 'text-xs' },
                   { key: 'biz', header: 'Business' },
                   { key: 'result', header: 'Result', render: (_, r) => <Badge variant={r.result === 'Succeeded' ? 'success' : r.result === 'Failed' ? 'danger' : 'warning'}>{r.result}</Badge> },

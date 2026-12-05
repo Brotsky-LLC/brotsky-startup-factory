@@ -72,7 +72,7 @@ const NO_RUN = new Set(['check_in', 'start_run'])
  * Routine management works with or without a run, so the founder can ask any connected AI, in a chat,
  * to set up or change routines. Reads are open; every change is a request the founder approves.
  */
-const ROUTINE_ADMIN = new Set(['list_routines', 'get_routine', 'propose_routine', 'propose_routine_change', 'propose_routine_removal'])
+const ROUTINE_ADMIN = new Set(['list_routines', 'get_routine', 'propose_routine', 'propose_routine_change', 'propose_routine_removal', 'list_playbooks', 'get_playbook'])
 const runId = z.string().describe('The run_id returned by start_run')
 const optionalRunId = runId.optional().describe('Optional. Pass it when calling from inside a run')
 const bizId = z.string().describe('Business id, for example "mergeboat"')
@@ -922,18 +922,25 @@ const TOOLS: Record<string, Def> = {
 
   // Playbooks
   list_playbooks: def({
-    schema: z.object({ run_id: runId }).strict(),
+    schema: z.object({ run_id: optionalRunId }).strict(),
     async handle({ t }) {
-      const rows = await t.select().from(s.playbooks).orderBy(asc(s.playbooks.sortOrder))
+      // Only adopted playbooks are the company's procedures; library templates are not.
+      const rows = await t.select().from(s.playbooks).where(eq(s.playbooks.state, 'adopted')).orderBy(asc(s.playbooks.sortOrder))
       return { playbooks: rows.map((p) => ({ id: p.id, name: p.name, category: p.category, version: p.version, description: p.description, autonomy: `L${p.autonomy}`, steps: p.steps.length })) }
     },
   }),
   get_playbook: def({
-    schema: z.object({ run_id: runId, playbook_id: z.string() }).strict(),
+    schema: z.object({ run_id: optionalRunId, playbook_id: z.string() }).strict(),
     async handle({ t }, i) {
       const [p] = await t.select().from(s.playbooks).where(eq(s.playbooks.id, i.playbook_id))
       if (!p) refuse(`No playbook with id "${i.playbook_id}".`)
-      return { ...p, steps: p.steps.map((st) => ({ id: st.id, name: st.name, group: st.group, agent: st.agentId, depends_on: st.deps, approval_checkpoint: st.approval ?? null })) }
+      if (p.state !== 'adopted') refuse(`“${p.name}” is a library template the founder has not adopted.`)
+      const { runs: _r, sortOrder: _o, state: _s, suggestedBy: _b, ...rest } = p
+      return {
+        ...rest,
+        steps: p.steps.map((st) => ({ id: st.id, name: st.name, group: st.group, agent: st.agentId, tool: st.tool ?? null, depends_on: st.deps, estimated_cost: st.cost, approval_checkpoint: st.approval ?? null })),
+        how_to_run: 'Work the steps in dependency order. At every approval checkpoint call request_approval and stop until get_approval_decision says approved. Never spend money, publish or touch production without an approved request. Afterwards call record_lesson (inside a run) with what to change in the next version.',
+      }
     },
   }),
   record_lesson: def({
