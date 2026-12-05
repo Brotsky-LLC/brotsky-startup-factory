@@ -149,6 +149,14 @@ In a business or external organization's workspace, open **Business routine → 
 
 Use the hourly runner prompt from AI Control. The assigned account needs a recent check-in before activation. An optional `routine_ids` filter scopes a check-in to an initial rollout. Call `start_run` with `from_runner: true` and pass one `check_results` item per due check to `finish_run`. The factory saves completed findings privately and retries blocked checks independently. Saving reuses the existing routine ID and history. **Restore standalone review** switches the original review back to direct scheduling.
 
+### Business goals
+
+In the business overview, create a draft under **Business goal**. Set a metric, target, deadline, evidence sources and an enabled recurring check from that business's routine. Enter a baseline and later measurements when you have source evidence. Factory labels these as founder-recorded and keeps missing measurements blank. For Brotsky, LLC and MentionMoth, the pilot presets fill in an editable offer, target and 30-day deadline.
+
+Activate the draft when the assigned account has checked in and the linked check is ready. Only that check receives the active goal and its previous cycle. Each completed cycle records the previous action's assessment, one next action and, when authorized, a private draft. Founder approvals still use the existing approval queue. Goals stop appearing on runner claims when paused, past their deadline or at their recorded target. Source links point to the evidence the founder or runner should consult.
+
+After running migrations on a disposable local database, use `node --conditions=react-server --import tsx scripts/business-goal-smoke.ts` to exercise draft and pause controls and verify that two MCP runner claims carry work forward.
+
 ### GitHub-triggered routines
 
 Keep native event subscriptions during migration. For each `r-pr` event pass `pr_event` to `start_run` with `repository`, `number`, the full `head_sha`, and `kind` (`check`, `pull_request` or `review`). Include a stable `event_id` when available so retries of a completed delivery stop. Independent PRs can be processed concurrently. A conflicting claim for the same PR returns stop, and the event source can retry after the existing claim closes. A declined claim never authorizes use of another PR's run.

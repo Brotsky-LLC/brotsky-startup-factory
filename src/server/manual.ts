@@ -11,7 +11,7 @@ import * as s from '@/db/schema'
 import { STAGES, type Stage } from '@/data/core'
 import { audit, bump, ensureBusinessReview, logActivity, stageGate, uid, type Result, type Tx } from './engine'
 import { hueOf, idTaken, initials, nextSort, slug } from './setup'
-import { currentUserId } from './session'
+import { currentUserId } from './actor'
 
 const ok = (text: string): Result => ({ ok: true, toasts: [{ text, tone: 'success' }] })
 const fail = (text: string): Result => ({ ok: false, toasts: [{ text, tone: 'warning' }] })
