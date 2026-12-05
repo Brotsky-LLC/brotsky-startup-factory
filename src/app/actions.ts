@@ -7,6 +7,7 @@
 import { cookies } from 'next/headers'
 import { adminId, founderId, NotAdminError, withUser } from '@/server/session'
 import * as E from '@/server/engine'
+import { saveBusinessGoal, setBusinessGoalStatus } from '@/server/business-goals'
 import * as Setup from '@/server/setup'
 import * as Manual from '@/server/manual'
 import type { ProjectSubject, Stage, TagRecordKind } from '@/data/core'
@@ -36,6 +37,7 @@ const settings = runAdmin('change settings')
 const clients = runAdmin('connect or change AI clients')
 const approvals = runAdmin('decide approvals')
 const review = runAdmin('review AI-created records')
+const businessGoals = runAdmin('manage business goals')
 
 export async function moveStageAction(id: string, stage: Stage) { return run((t) => E.moveStage(t, id, stage)) }
 export async function setOppStatusAction(id: string, status: OppStatus) { return run((t) => E.setOppStatus(t, id, status)) }
@@ -51,6 +53,8 @@ export async function updateAgentAction(id: string, p: E.AgentPatch) { return ru
 export async function updateRoutineAction(id: string, p: Partial<Omit<Routine, 'id'>>) { return run((t) => E.updateRoutine(t, id, p)) }
 export async function addRoutineAction() { return run((t) => E.addRoutine(t)) }
 export async function saveBusinessChecksAction(subject: ProjectSubject, checks: unknown) { return settings((t) => E.saveBusinessChecks(t, subject, checks)) }
+export async function saveBusinessGoalAction(businessId: string, input: unknown, revision: number | null) { return businessGoals((t) => saveBusinessGoal(t, businessId, input, revision)) }
+export async function setBusinessGoalStatusAction(businessId: string, status: 'active' | 'paused', revision: number) { return businessGoals((t) => setBusinessGoalStatus(t, businessId, status, revision)) }
 export async function addPortfolioReviewsAction() { return run((t) => E.addPortfolioReviews(t)) }
 export async function savePortfolioProjectAction(subject: ProjectSubject, id: string | null, input: E.ProjectInput) { return run((t) => E.savePortfolioProject(t, subject, id, input)) }
 export async function setRecordTagsAction(kind: TagRecordKind, id: string, tags: string[]) { return run((t) => E.setRecordTags(t, kind, id, tags)) }
