@@ -24,6 +24,7 @@ import type { ClientId } from '@/data/control'
 import { canSchedule } from '@/data/clients'
 import { businessChecksSchema, initializeChecks, nextBusinessCheck, type BusinessCheckState } from '@/lib/business-routine'
 import { seedRows } from '@/db/seed-data'
+import { bulkToasts, type BulkItemResult, type BulkStatus } from '@/lib/approval-inbox'
 
 export type Tone = 'success' | 'info' | 'warning' | 'danger'
 export type Toast = { text: string; tone: Tone }
@@ -321,6 +322,23 @@ export async function decideApproval(t: Tx, id: string, status: Approval['status
     await updateBizRow(t, a.biz, { budget: approvedBudget })
   }
   return ok(toasts)
+}
+
+/**
+ * Decides several approvals in one transaction (Approval Center bulk actions). Each request goes
+ * through decideApproval, so every rule, audit entry and side effect is the same as deciding it alone.
+ * Returns one summary instead of a toast per request; `data.decided` lists the ids that changed.
+ */
+export async function decideApprovals(t: Tx, ids: string[], status: BulkStatus, note?: string): Promise<Result<{ decided: string[] }>> {
+  const results: BulkItemResult[] = []
+  for (const id of ids) {
+    const [a] = await t.select({ title: s.approvals.title }).from(s.approvals).where(eq(s.approvals.id, id))
+    if (!a) { results.push({ id, title: id, ok: false, toasts: [{ text: 'This request no longer exists.', tone: 'warning' }] }); continue }
+    const r = await decideApproval(t, id, status, note)
+    results.push({ id, title: a.title, ok: r.ok, toasts: r.toasts })
+  }
+  const decided = results.filter((r) => r.ok).map((r) => r.id)
+  return { ok: decided.length > 0, toasts: bulkToasts(status, results), data: { decided } }
 }
 
 export async function launchBusiness(t: Tx, bizId: string) {

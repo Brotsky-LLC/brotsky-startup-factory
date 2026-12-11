@@ -18,6 +18,7 @@ import type { Playbook, TaskDef } from '@/data/workflows'
 import { CLIENT_IDS, type ClientId } from '@/data/control'
 import type { ClientRun, Snapshot } from '@/server/snapshot'
 import * as A from '@/app/actions'
+import { pruneOverrides, type BulkStatus, type Overrides } from '@/lib/approval-inbox'
 import { uid } from '@/lib/utils'
 
 export type TaskStatus = 'pending' | 'running' | 'awaiting' | 'error' | 'done'
@@ -78,6 +79,8 @@ interface UI {
   mobileNav: boolean
   selectedOppId: string | null
   focusApprovalId: string | null
+  /** Approval decisions shown before the server confirms them (see src/lib/approval-inbox.ts). */
+  approvalOverrides: Overrides
   focusNodeId: string | null
   toasts: Toast[]
   simOpen: boolean
@@ -102,7 +105,10 @@ interface Actions {
   refresh: () => void
   moveStage: (id: string, stage: Stage) => Promise<boolean>
   setOppStatus: (id: string, status: OppStatus) => void
-  decideApproval: (id: string, status: Approval['status'], note?: string, amount?: number) => void
+  /** Optimistic: the inbox shows the decision at once and rolls it back if the server refuses. */
+  decideApproval: (id: string, status: Approval['status'], note?: string, amount?: number) => Promise<boolean>
+  /** Bulk approve, reject or defer. Optimistic like decideApproval. Resolves to the ids the server changed. */
+  decideApprovals: (ids: string[], status: BulkStatus, note?: string) => Promise<string[]>
   toggleRun: (id: string) => void
   approveTask: (runId: string, taskId: string) => void
   fastForward: (runId: string) => void
@@ -171,6 +177,13 @@ const api = createStore<State>()((set, get) => {
       return undefined
     }
   }
+  // Overrides are pruned against the latest server list on every change, so they never pile up.
+  const setOverrides = (o: Overrides) => set((s) => ({ approvalOverrides: { ...pruneOverrides(s.approvals, s.approvalOverrides), ...o } }))
+  const dropOverrides = (ids: string[]) => set((s) => {
+    const next = { ...s.approvalOverrides }
+    for (const id of ids) delete next[id]
+    return { approvalOverrides: next }
+  })
   const patch = <K extends 'businesses' | 'experiments' | 'agents' | 'routines' | 'policies' | 'playbooks'>(key: K, id: string, p: object) =>
     set((s) => ({ [key]: (s[key] as { id: string }[]).map((x) => (x.id === id ? { ...x, ...p } : x)) }) as Partial<State>)
 
@@ -188,7 +201,7 @@ const api = createStore<State>()((set, get) => {
 
     // UI
     route: { page: 'command-center' }, scope: 'all', scenario: 'actual', theme: 'dark', collapsed: false, paletteOpen: false, assistantOpen: false, mobileNav: false,
-    selectedOppId: null, focusApprovalId: null, focusNodeId: null, toasts: [], simOpen: true, speed: 1, hydrated: false, mcpUrl: '/api/mcp', publicMcpUrl: null, auth: false, role: 'admin',
+    selectedOppId: null, focusApprovalId: null, approvalOverrides: {}, focusNodeId: null, toasts: [], simOpen: true, speed: 1, hydrated: false, mcpUrl: '/api/mcp', publicMcpUrl: null, auth: false, role: 'admin',
 
     _router: { push: () => {}, refresh: () => {} },
     nav: (page, bizId) => {
@@ -217,7 +230,21 @@ const api = createStore<State>()((set, get) => {
       set((s) => ({ opportunities: s.opportunities.map((o) => (o.id === id ? { ...o, status } : o)) }))
       void act(A.setOppStatusAction(id, status))
     },
-    decideApproval: (id, status, note, amount) => void act(A.decideApprovalAction(id, status, note, amount)),
+    decideApproval: async (id, status, note, amount) => {
+      const a = get().approvals.find((x) => x.id === id)
+      if (a) setOverrides({ [id]: { from: a.status, to: status, note, cost: status === 'modified' ? amount : undefined } })
+      const r = await act(A.decideApprovalAction(id, status, note, amount))
+      if (!r?.ok) dropOverrides([id])
+      return !!r?.ok
+    },
+    decideApprovals: async (ids, status, note) => {
+      const byId = new Map(get().approvals.map((a) => [a.id, a]))
+      setOverrides(Object.fromEntries(ids.filter((id) => byId.has(id)).map((id) => [id, { from: byId.get(id)!.status, to: status, note }])))
+      const r = await act(A.decideApprovalsAction(ids, status, note))
+      const decided = r?.data?.decided ?? []
+      dropOverrides(ids.filter((id) => !decided.includes(id)))
+      return decided
+    },
     toggleRun: (id) => void act(A.toggleRunAction(id)),
     approveTask: (runId, taskId) => {
       set((s) => ({ runs: s.runs.map((r) => (r.id === runId ? { ...r, state: { ...r.state, [taskId]: { ...r.state[taskId], approved: true } } } : r)) }))

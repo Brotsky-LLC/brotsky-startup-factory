@@ -16,6 +16,7 @@ import type { Approval, Experiment, Policy } from '@/data/misc'
 import type { Routine } from '@/data/agents'
 import type { Playbook } from '@/data/workflows'
 import type { ClientId } from '@/data/control'
+import { parseBulkRequest, type BulkStatus } from '@/lib/approval-inbox'
 
 export type ActionResult<T = undefined> = E.Result<T>
 
@@ -42,6 +43,12 @@ const businessGoals = runAdmin('manage business goals')
 export async function moveStageAction(id: string, stage: Stage) { return run((t) => E.moveStage(t, id, stage)) }
 export async function setOppStatusAction(id: string, status: OppStatus) { return run((t) => E.setOppStatus(t, id, status)) }
 export async function decideApprovalAction(id: string, status: Approval['status'], note?: string, amount?: number) { return approvals((t) => E.decideApproval(t, id, status, note, amount)) }
+/** Bulk approve, reject or defer from the Approval Center. Admin only, like a single decision. */
+export async function decideApprovalsAction(ids: string[], status: BulkStatus, note?: string): Promise<ActionResult<{ decided: string[] }>> {
+  const req = parseBulkRequest(ids, status)
+  if ('error' in req) return { ok: false, toasts: [{ text: req.error, tone: 'warning' }], data: { decided: [] } }
+  return approvals((t) => E.decideApprovals(t, req.ids, req.status, typeof note === 'string' ? note.slice(0, 500) : undefined))
+}
 export async function launchBusinessAction(bizId: string) { return run((t) => E.launchBusinessAction(t, bizId)) }
 export async function createBusinessAction(name: string, description: string, budget: number) { return run((t) => E.createBusiness(t, name, description, budget)) }
 export async function updateBizAction(id: string, p: E.BizPatch) { return run((t) => E.updateBiz(t, id, p)) }

@@ -55,3 +55,7 @@ next-env.d.ts
 
 # Clerk keyless mode stores a temporary development instance's keys here
 /.clerk/
+
+# Playwright
+/test-results/
+/playwright-report/
