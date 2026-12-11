@@ -134,7 +134,7 @@ export async function loadSnapshot() {
     },
     opportunities: opportunities.map((o) => clean<Opportunity & { ideaOfWeek: boolean }>(o)),
     weeklyArchive: weeklyArchive.map((w) => ({ ...clean<WeeklyRecord>(w), spent: w.spent })),
-    approvals: approvals.map((a) => clean<Approval & { source: string }>(a)),
+    approvals: approvals.map((a) => ({ ...clean<Approval & { source: string }>(a), createdAt: a.createdAt.toISOString() })),
     policies: policies.filter((p) => p.state === 'adopted').map((p) => clean<Policy>(p)),
     experiments: experiments.map((e) => ({ ...clean<Experiment>(e), paid: e.paid })),
     agents: agents.filter((a) => a.state === 'adopted').map((a) => {
