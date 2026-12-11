@@ -2,7 +2,7 @@
 import { AGENTS, HISTORY } from '@/lib/live'
 import * as React from 'react'
 import { Area, Bar, CartesianGrid, ComposedChart, Line, ReferenceLine, ResponsiveContainer, Tooltip as RTooltip, XAxis, YAxis } from 'recharts'
-import { AlertTriangle, ArrowRight, Check, Clock, FlaskConical, Inbox, MessageCircleQuestion, OctagonX, Pencil, Plug, RotateCcw, ShieldCheck, Sparkles, X, Zap } from 'lucide-react'
+import { AlertTriangle, ArrowRight, Check, CheckCheck, Clock, DollarSign, Search, FlaskConical, Inbox, MessageCircleQuestion, OctagonX, Pencil, Plug, RotateCcw, ShieldCheck, Sparkles, X, Zap } from 'lucide-react'
 import { AIBrief, AgentChip, AutonomyBadge, AXIS, BasisBadge, type Basis, BizMark, BizName, ChartTip, DL, Empty, GRID, HealthDot, Legend, PageHeader, Segmented, StageBadge, Stat, StatusDot, KindBadge } from '@/components/common'
 import { Badge } from '@/components/kit/badge'
 import { Button } from '@/components/kit/button'
@@ -13,7 +13,8 @@ import { Select } from '@/components/kit/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/kit/tabs'
 import { DataTable } from '@/components/kit/data-table'
 import { STAGE_PHASE, type Business } from '@/data/core'
-import { requestedMonthlyBudget } from '@/data/misc'
+import { requestedMonthlyBudget, type Approval } from '@/data/misc'
+import { activeFilterCount, DEFAULT_QUERY, inboxFacets, inboxList, isPending, nextAfterDecision, pruneSelection, queryFromParams, queryToParams, selectionSummary, SORT_LABELS, withOverrides, type BulkStatus, type InboxNames, type InboxQuery, type InboxSort } from '@/lib/approval-inbox'
 import { autonomyScore, bizCost, hasHistory, isCommercial, isOperating, series, simCustomers, simMrr, totals } from '@/lib/metrics'
 import { cn, num, usd } from '@/lib/utils'
 import { useIsAdmin, useStore } from '@/store'
@@ -576,13 +577,41 @@ export function ExecutiveBriefing() {
 }
 
 export function Approvals() {
-  const { approvals, decideApproval, focusApprovalId, set, policies, updatePolicy, agents, updateAgent, audit, emergencyStop, toggleEmergency, scope } = useStore()
+  const { approvals: serverApprovals, approvalOverrides, decideApproval, decideApprovals, focusApprovalId, set, policies, updatePolicy, agents, updateAgent, audit, emergencyStop, toggleEmergency, scope, businesses } = useStore()
   const isAdmin = useIsAdmin()
-  const [filter, setFilter] = React.useState<'pending' | 'decided'>('pending')
-  const list = approvals.filter((a) => (filter === 'pending' ? a.status === 'pending' : a.status !== 'pending')).filter((a) => scope === 'all' || a.biz === scope || a.biz === 'portfolio')
+  // Decisions show at once; the server's answer replaces them (see src/lib/approval-inbox.ts).
+  const approvals = React.useMemo(() => withOverrides(serverApprovals, approvalOverrides), [serverApprovals, approvalOverrides])
+  const names = React.useMemo<InboxNames>(() => {
+    const biz = new Map(businesses.map((b) => [b.id, b.name]))
+    const agent = new Map(agents.map((a) => [a.id, a.role]))
+    return { biz: (id) => biz.get(id) ?? (id === 'portfolio' ? 'Portfolio' : id), agent: (id) => agent.get(id) ?? id }
+  }, [businesses, agents])
+  const [query, setQueryState] = React.useState<InboxQuery>(DEFAULT_QUERY)
+  const setQuery = (p: Partial<InboxQuery>) => setQueryState((q) => ({ ...q, ...p }))
+  // Filters live in the URL, so a filtered inbox can be bookmarked, shared or restored with Back.
+  const [urlLoaded, setUrlLoaded] = React.useState(false)
+  React.useEffect(() => {
+    if (!urlLoaded) return
+    const params = queryToParams(query, new URLSearchParams(window.location.search)).toString()
+    const url = `${window.location.pathname}${params ? `?${params}` : ''}${window.location.hash}`
+    if (url !== `${window.location.pathname}${window.location.search}${window.location.hash}`) window.history.replaceState(null, '', url)
+  }, [query, urlLoaded])
+  React.useEffect(() => { setQueryState(queryFromParams(new URLSearchParams(window.location.search))); setUrlLoaded(true) }, []) // eslint-disable-line react-hooks/set-state-in-effect -- the URL is only readable after hydration
+  const scoped = React.useMemo(() => approvals.filter((a) => scope === 'all' || a.biz === scope || a.biz === 'portfolio'), [approvals, scope])
+  const list = React.useMemo(() => inboxList(scoped, query, names), [scoped, query, names])
+  const facets = React.useMemo(() => inboxFacets(scoped, query.view), [scoped, query.view])
+  const inView = query.view === 'all' ? scoped.length : query.view === 'pending' ? scoped.filter(isPending).length : scoped.filter((a) => !isPending(a)).length
   const [selId, setSelId] = React.useState<string | null>(focusApprovalId)
-  React.useEffect(() => { if (focusApprovalId) { setSelId(focusApprovalId); setFilter(approvals.find((a) => a.id === focusApprovalId)?.status === 'pending' ? 'pending' : 'decided') } }, [focusApprovalId]) // eslint-disable-line
-  const sel = approvals.find((a) => a.id === selId) ?? list[0]
+  React.useEffect(() => { if (focusApprovalId) { setSelId(focusApprovalId); setQuery({ view: approvals.find((a) => a.id === focusApprovalId)?.status === 'pending' ? 'pending' : 'decided' }) } }, [focusApprovalId]) // eslint-disable-line
+  const sel = list.find((a) => a.id === selId) ?? (selId && selId === focusApprovalId ? approvals.find((a) => a.id === selId) : undefined) ?? list[0]
+  const [checked, setChecked] = React.useState<string[]>([])
+  const picked = pruneSelection(checked, list)
+  const summary = selectionSummary(list, picked)
+  const selectable = list.filter(isPending)
+  const allPicked = selectable.length > 0 && picked.length === selectable.length
+  const toggle = (id: string) => setChecked((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...pruneSelection(c, list), id]))
+  const [confirmState, setConfirm] = React.useState<BulkStatus | null>(null)
+  const confirm = picked.length ? confirmState : null
   const [modCost, setModCost] = React.useState('')
   const [mode, setMode] = React.useState<null | 'modify' | 'info'>(null)
   const [noteText, setNoteText] = React.useState('')
@@ -591,10 +620,54 @@ export function Approvals() {
   const handled = policies.reduce((s, p) => s + p.handled, 0)
   const demo = useDemo()
   const pendingCount = approvals.filter((a) => a.status === 'pending').length
+  // The next request is already loaded with the inbox, so the page moves to it before the server answers.
+  const upNext = sel && isPending(sel) ? list.find((a) => a.id === nextAfterDecision(list, sel.id, [sel.id])) : undefined
+  const decide = (status: Approval['status'], note?: string, amount?: number) => {
+    if (!sel) return
+    const id = sel.id
+    const leaves = query.view === 'pending' || (query.view === 'decided' && status === 'pending')
+    if (leaves) setSelId(nextAfterDecision(list, id, [id]))
+    set({ focusApprovalId: null })
+    setChecked((c) => c.filter((x) => x !== id))
+    void decideApproval(id, status, note, amount)
+  }
+  const decideBulk = (status: BulkStatus) => {
+    const ids = picked
+    if (!ids.length) return
+    if (sel && ids.includes(sel.id) && query.view === 'pending') setSelId(nextAfterDecision(list, sel.id, ids))
+    setChecked([])
+    setConfirm(null)
+    void decideApprovals(ids, status)
+  }
+  const searchRef = React.useRef<HTMLInputElement>(null)
+  const [tab, setTab] = React.useState('inbox')
+  // Keyboard: / search, j and k (or the arrow keys) move, x selects, Escape clears the selection.
+  React.useEffect(() => {
+    if (tab !== 'inbox') return
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null
+      if (e.metaKey || e.ctrlKey || e.altKey || el?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="listbox"]')) return
+      const at = sel ? list.findIndex((a) => a.id === sel.id) : -1
+      if (e.key === '/') { e.preventDefault(); searchRef.current?.focus() }
+      else if ((e.key === 'j' || e.key === 'ArrowDown') && list.length) { e.preventDefault(); setSelId(list[Math.min(list.length - 1, at + 1)].id) }
+      else if ((e.key === 'k' || e.key === 'ArrowUp') && list.length) { e.preventDefault(); setSelId(list[Math.max(0, at - 1)].id) }
+      else if (e.key === 'x' && sel && isPending(sel) && isAdmin) { e.preventDefault(); toggle(sel.id) }
+      else if (e.key === 'Escape' && checked.length) setChecked([])
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
+  React.useEffect(() => { document.getElementById(sel ? `approval-row-${sel.id}` : '')?.scrollIntoView({ block: 'nearest' }) }, [sel?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  const filters = activeFilterCount(query)
+  const bizOptions = [{ value: 'all', label: 'All businesses' }, ...[...facets.biz.entries()].sort((a, b) => names.biz!(a[0]).localeCompare(names.biz!(b[0]))).map(([id, n]) => ({ value: id, label: `${names.biz!(id)} (${n})` }))]
+  if (query.biz !== 'all' && !facets.biz.has(query.biz)) bizOptions.push({ value: query.biz, label: `${names.biz!(query.biz)} (0)` })
+  const typeOptions = [{ value: 'all', label: 'All types' }, ...[...facets.type.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([t, n]) => ({ value: t, label: `${t} (${n})` }))]
+  if (query.type !== 'all' && !facets.type.has(query.type)) typeOptions.push({ value: query.type, label: `${query.type} (0)` })
   const makeRoutine = () => {
     if (!sel) return
     useStore.getState().addPolicy({ name: `Auto-approve: ${sel.type.toLowerCase()} up to ${usd(Math.max(sel.cost, 10))}`, rule: `Created from “${sel.title}”. Applies to ${sel.biz === 'portfolio' ? 'all businesses' : sel.biz} when cost is at or under the limit.`, limit: Math.max(sel.cost, 10), unit: '$', enabled: true })
   }
+  const BULK_LABEL: Record<BulkStatus, string> = { approved: 'Approve', rejected: 'Reject', deferred: 'Defer' }
   return (
     <>
       <PageHeader title="Approval" accent="Center" desc="Strategic decisions and actions that need your authorization. Routine work is delegated by policy so this inbox stays short.">
@@ -606,21 +679,66 @@ export function Approvals() {
         <Stat label="Approval load" value={handled + pendingCount ? `${Math.round((pendingCount / (handled + pendingCount)) * 100)}%` : '—'} sub={handled + pendingCount ? 'Share of decisions that reach you' : 'No decisions yet'} />
         <Stat label="Cost if all approved" value={usd(approvals.filter((a) => a.status === 'pending').reduce((s, a) => s + a.cost, 0))} sub="Across pending requests" />
       </div>
-      <Tabs defaultValue="inbox">
+      <Tabs value={tab} onValueChange={(v) => setTab(String(v))}>
         <TabsList><TabsTrigger value="inbox">Inbox</TabsTrigger><TabsTrigger value="policies">Approval policies</TabsTrigger><TabsTrigger value="limits">Spending limits and permissions</TabsTrigger><TabsTrigger value="audit">Audit trail</TabsTrigger></TabsList>
         <TabsContent value="inbox">
-          <div className="grid gap-4 lg:grid-cols-[minmax(280px,380px)_1fr]">
-            <Card className="self-start">
-              <CardHeader><Segmented ariaLabel="Filter" value={filter} onChange={setFilter} options={[{ value: 'pending', label: `Pending (${pendingCount})` }, { value: 'decided', label: 'Decided' }]} /></CardHeader>
-              {list.length === 0 && <div className="p-3.5"><Empty title={filter === 'pending' ? 'Inbox zero' : 'No decisions yet'}>{filter === 'pending' ? 'Agents are working inside existing policies.' : 'Decisions you make appear here and in the audit trail.'}</Empty></div>}
-              {list.map((a) => (
-                <button key={a.id} onClick={() => { setSelId(a.id); set({ focusApprovalId: null }) }} className={cn('flex w-full flex-col gap-1 border-b border-border px-3.5 py-2.5 text-left last:border-0 hover:bg-subtle', sel?.id === a.id && 'bg-muted hover:bg-muted')}>
-                  <div className="flex items-center gap-2"><Badge variant={a.priority === 'high' ? 'primary' : a.priority === 'medium' ? 'warning' : 'default'}>{a.priority}</Badge>{a.simulated && <Badge variant="sim">Sim</Badge>}<span className="ml-auto flex items-center gap-1 text-[11px] text-muted-foreground"><Clock className="size-3" />{a.age}</span></div>
-                  <span className="text-[12.5px] font-medium leading-snug">{a.title}</span>
-                  <span className="flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground"><BizName id={a.biz} link={false} /><span className="num font-mono">{usd(a.cost)}</span></span>
-                  {a.status !== 'pending' && <Badge variant={a.status === 'approved' || a.status === 'modified' ? 'success' : a.status === 'rejected' ? 'danger' : 'default'} className="self-start">{a.status.replace('-', ' ')}</Badge>}
-                </button>
-              ))}
+          <div className="grid gap-4 lg:grid-cols-[minmax(300px,420px)_1fr]">
+            <Card className="self-start" data-testid="approval-inbox">
+              <div className="space-y-2 border-b border-border p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Segmented ariaLabel="Show" value={query.view} onChange={(view) => setQuery({ view })} options={[{ value: 'pending', label: `Pending (${pendingCount})` }, { value: 'decided', label: 'Decided' }, { value: 'all', label: 'All' }]} />
+                  <Select ariaLabel="Sort" className="ml-auto" value={query.sort} onChange={(sort) => setQuery({ sort })} options={(Object.keys(SORT_LABELS) as InboxSort[]).map((v) => ({ value: v, label: SORT_LABELS[v] }))} />
+                </div>
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                  <Input ref={searchRef} type="search" aria-label="Search approvals" placeholder="Search title, rationale, agent, business…  ( / )" className="h-8 pl-8 text-[12.5px]" value={query.q}
+                    onChange={(e) => setQuery({ q: e.target.value })} onKeyDown={(e) => { if (e.key === 'Escape') { setQuery({ q: '' }); e.currentTarget.blur() } }} />
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Select ariaLabel="Business" value={query.biz} onChange={(biz) => setQuery({ biz })} options={bizOptions} />
+                  <Select ariaLabel="Priority" value={query.priority} onChange={(priority) => setQuery({ priority })} options={[{ value: 'all', label: 'Any priority' }, ...(['high', 'medium', 'low'] as const).map((p) => ({ value: p, label: `${p[0].toUpperCase()}${p.slice(1)} (${facets.priority[p]})` }))]} />
+                  <Select ariaLabel="Type" className="max-w-56" value={query.type} onChange={(type) => setQuery({ type })} options={typeOptions} />
+                  <button type="button" role="switch" aria-checked={query.costly} onClick={() => setQuery({ costly: !query.costly })} className={cn('inline-flex h-8 items-center gap-1 rounded-md border px-2.5 text-[12.5px]', query.costly ? 'border-foreground bg-foreground text-background' : 'border-border bg-card text-muted-foreground hover:text-foreground')}><DollarSign className="size-3.5" />Costs money</button>
+                </div>
+                <div className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
+                  {isAdmin && selectable.length > 0 && <input type="checkbox" aria-label="Select all shown pending requests" className="size-3.5 accent-foreground" checked={allPicked} ref={(el) => { if (el) el.indeterminate = picked.length > 0 && !allPicked }} onChange={() => setChecked(allPicked ? [] : selectable.map((a) => a.id))} />}
+                  <span data-testid="approval-count">{filters ? `${list.length} of ${inView} shown` : `${list.length} ${list.length === 1 ? 'request' : 'requests'}`}</span>
+                  {filters > 0 && <button type="button" className="ml-auto inline-flex items-center gap-1 text-foreground hover:underline" onClick={() => setQuery({ biz: 'all', priority: 'all', type: 'all', q: '', costly: false })}><X className="size-3" />Clear filters</button>}
+                </div>
+              </div>
+              {picked.length > 0 && isAdmin && (
+                <div role="region" aria-label="Bulk actions" className="space-y-2 border-b border-border bg-subtle p-3 text-[12.5px]">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><b className="font-semibold">{summary.count} selected</b><span className="num font-mono text-muted-foreground">{usd(summary.cost)}</span>{summary.high > 0 && <Badge variant="primary">{summary.high} high</Badge>}<button type="button" className="ml-auto text-muted-foreground hover:text-foreground hover:underline" onClick={() => setChecked([])}>Clear selection</button></div>
+                  {confirm ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="mr-auto">{BULK_LABEL[confirm]} {summary.count} {summary.count === 1 ? 'request' : 'requests'}{confirm === 'approved' && summary.cost > 0 ? ` committing ${usd(summary.cost)}` : ''}?</span>
+                      <Button size="sm" variant={confirm === 'approved' ? 'success' : confirm === 'rejected' ? 'destructive' : 'default'} onClick={() => decideBulk(confirm)}>Confirm</Button>
+                      <Button size="sm" variant="ghost" onClick={() => setConfirm(null)}>Cancel</Button>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button size="sm" variant="success" onClick={() => setConfirm('approved')}><CheckCheck />Approve {summary.count}</Button>
+                      <Button size="sm" variant="destructive-outline" onClick={() => setConfirm('rejected')}><X />Reject {summary.count}</Button>
+                      <Button size="sm" variant="outline" onClick={() => decideBulk('deferred')}><Clock />Defer {summary.count}</Button>
+                    </div>
+                  )}
+                </div>
+              )}
+              {list.length === 0 && <div className="p-3.5">{filters ? <Empty title="No requests match">Try another search or <button type="button" className="underline" onClick={() => setQuery({ biz: 'all', priority: 'all', type: 'all', q: '', costly: false })}>clear the filters</button>.</Empty> : <Empty title={query.view === 'pending' ? 'Inbox zero' : 'No decisions yet'}>{query.view === 'pending' ? 'Agents are working inside existing policies.' : 'Decisions you make appear here and in the audit trail.'}</Empty>}</div>}
+              <div role="list" aria-label="Approval requests" className="scroll-thin max-h-[70vh] overflow-y-auto">
+                {list.map((a) => (
+                  <div role="listitem" key={a.id} id={`approval-row-${a.id}`} data-testid="approval-row" className={cn('flex items-start gap-2.5 border-b border-border px-3 py-2.5 last:border-0 hover:bg-subtle', sel?.id === a.id && 'bg-muted hover:bg-muted', picked.includes(a.id) && 'bg-subtle')}>
+                    {isAdmin && <input type="checkbox" aria-label={`Select ${a.title}`} disabled={!isPending(a)} className={cn('mt-1 size-3.5 shrink-0 accent-foreground', !isPending(a) && 'invisible')} checked={picked.includes(a.id)} onChange={() => toggle(a.id)} />}
+                    <button type="button" aria-current={sel?.id === a.id ? 'true' : undefined} onClick={() => { setSelId(a.id); set({ focusApprovalId: null }) }} className="flex min-w-0 flex-1 flex-col gap-1 text-left">
+                      <div className="flex items-center gap-2"><Badge variant={a.priority === 'high' ? 'primary' : a.priority === 'medium' ? 'warning' : 'default'}>{a.priority}</Badge>{a.simulated && <Badge variant="sim">Sim</Badge>}<span className="ml-auto flex items-center gap-1 text-[11px] text-muted-foreground"><Clock className="size-3" />{a.age}</span></div>
+                      <span data-testid="approval-title" className="text-[12.5px] font-medium leading-snug"><Highlight text={a.title} q={query.q} /></span>
+                      <span className="flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground"><BizName id={a.biz} link={false} /><span className="num font-mono">{usd(a.cost)}</span></span>
+                      {a.status !== 'pending' && <Badge variant={a.status === 'approved' || a.status === 'modified' ? 'success' : a.status === 'rejected' ? 'danger' : 'default'} className="self-start">{a.status.replace('-', ' ')}</Badge>}
+                    </button>
+                  </div>
+                ))}
+              </div>
+              {list.length > 1 && <p className="hidden border-t border-border px-3 py-2 text-[11px] text-muted-foreground lg:block"><Kbd>/</Kbd> search · <Kbd>j</Kbd> <Kbd>k</Kbd> move{isAdmin ? <> · <Kbd>x</Kbd> select · <Kbd>Esc</Kbd> clear</> : null}</p>}
             </Card>
             {sel ? (
               <Card>
@@ -644,7 +762,7 @@ export function Approvals() {
                         e.preventDefault()
                         const amount = Number(modCost)
                         const decision = `${requestedBudget === null ? 'Approved cost' : 'Approved monthly budget'} ${usd(amount, { cents: true })}`
-                        decideApproval(sel.id, 'modified', [decision, noteText.trim()].filter(Boolean).join('. '), amount)
+                        decide('modified', [decision, noteText.trim()].filter(Boolean).join('. '), amount)
                       }}>
                         <Field label={requestedBudget === null ? 'Approved cost ($)' : 'Monthly budget ($)'} htmlFor="mod-cost" className="w-36"><Input id="mod-cost" type="number" required min={0} step="any" value={modCost} onChange={(e) => setModCost(e.target.value)} /></Field>
                         <Field label="Condition or change" htmlFor="mod-note" className="min-w-48 flex-1"><Input id="mod-note" value={noteText} onChange={(e) => setNoteText(e.target.value)} placeholder="For example: pilot with 10 first" /></Field>
@@ -652,22 +770,23 @@ export function Approvals() {
                       </form>
                     )}
                     {mode === 'info' && (
-                      <form className="mb-3 flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); decideApproval(sel.id, 'info-requested', noteText || 'more detail requested') }}>
+                      <form className="mb-3 flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); decide('info-requested', noteText || 'more detail requested') }}>
                         <Field label="What do you need to know?" htmlFor="info-note" className="min-w-48 flex-1"><Input id="info-note" value={noteText} onChange={(e) => setNoteText(e.target.value)} placeholder="For example: show me the 40 leads" /></Field>
                         <Button type="submit">Send to agent</Button><Button type="button" variant="ghost" onClick={() => setMode(null)}>Cancel</Button>
                       </form>
                     )}
                     {!isAdmin ? <p className="text-[12.5px] text-muted-foreground">Only an admin can decide approvals.</p> : <div className="flex flex-wrap items-center gap-2">
-                      <Button variant="success" onClick={() => decideApproval(sel.id, 'approved')}><Check />Approve</Button>
-                      <Button variant="destructive-outline" onClick={() => decideApproval(sel.id, 'rejected')}><X />Reject</Button>
+                      <Button variant="success" onClick={() => decide('approved')}><Check />Approve</Button>
+                      <Button variant="destructive-outline" onClick={() => decide('rejected')}><X />Reject</Button>
                       <Button variant="outline" onClick={() => setMode('modify')}><Pencil />Modify</Button>
-                      <Button variant="outline" onClick={() => decideApproval(sel.id, 'deferred')}><Clock />Defer</Button>
+                      <Button variant="outline" onClick={() => decide('deferred')}><Clock />Defer</Button>
                       <Button variant="outline" onClick={() => setMode('info')}><MessageCircleQuestion />Request information</Button>
                       <Button variant="ghost" className="ml-auto" onClick={makeRoutine}><ShieldCheck />Make this routine</Button>
                     </div>}
+                    {isAdmin && upNext && <p className="mt-2.5 truncate text-[11.5px] text-muted-foreground" data-testid="approval-up-next">Up next: <span className="text-foreground">{upNext.title}</span></p>}
                   </div>
                 ) : (
-                  <div className="flex flex-wrap items-center gap-2 border-t border-border p-3.5 text-[12.5px]"><Badge variant={sel.status === 'approved' || sel.status === 'modified' ? 'success' : sel.status === 'rejected' ? 'danger' : 'default'}>{sel.status.replace('-', ' ')}</Badge><span className="text-muted-foreground">Recorded in the audit trail.</span>{isAdmin && (sel.status === 'deferred' || sel.status === 'info-requested') && <Button variant="outline" size="xs" className="ml-auto" onClick={() => decideApproval(sel.id, 'pending')}>Reopen</Button>}</div>
+                  <div className="flex flex-wrap items-center gap-2 border-t border-border p-3.5 text-[12.5px]"><Badge variant={sel.status === 'approved' || sel.status === 'modified' ? 'success' : sel.status === 'rejected' ? 'danger' : 'default'}>{sel.status.replace('-', ' ')}</Badge><span className="text-muted-foreground">Recorded in the audit trail.</span>{isAdmin && (sel.status === 'deferred' || sel.status === 'info-requested') && <Button variant="outline" size="xs" className="ml-auto" onClick={() => decide('pending')}>Reopen</Button>}</div>
                 )}
               </Card>
             ) : <Empty title="Select a request" />}
@@ -766,3 +885,15 @@ export function Activity() {
   )
 }
 export { AlertTriangle, KindBadge }
+
+function Kbd({ children }: { children: React.ReactNode }) {
+  return <kbd className="rounded border border-border bg-card px-1 font-mono text-[10.5px] text-foreground">{children}</kbd>
+}
+
+/** Marks the searched words in a title. */
+function Highlight({ text, q }: { text: string; q: string }) {
+  const ws = q.trim().split(/\s+/).filter(Boolean).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  if (!ws.length) return <>{text}</>
+  const parts = text.split(new RegExp(`(${ws.join('|')})`, 'gi'))
+  return <>{parts.map((p, i) => (i % 2 ? <mark key={i} className="rounded-sm bg-warning-soft px-0.5 text-foreground">{p}</mark> : <React.Fragment key={i}>{p}</React.Fragment>))}</>
+}

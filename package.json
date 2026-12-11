@@ -20,6 +20,7 @@
     "db:seed:demo": "tsx --env-file-if-exists=.env scripts/seed.ts --demo",
     "mcp:smoke": "tsx --env-file-if-exists=.env scripts/mcp-smoke.ts",
     "tunnel": "ngrok http ${APP_PORT:-3000}",
+    "test:e2e": "playwright test",
     "test": "node --conditions=react-server --import tsx --test src/lib/*.test.ts src/server/integrations/*.test.ts"
   },
   "dependencies": {
@@ -53,6 +54,7 @@
     "zustand": "^5.1.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.63.0",
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^20",
     "@types/react": "^19",
