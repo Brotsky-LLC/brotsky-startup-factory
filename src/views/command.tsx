@@ -16,6 +16,7 @@ import { STAGE_PHASE, type Business } from '@/data/core'
 import { requestedMonthlyBudget } from '@/data/misc'
 import { autonomyScore, bizCost, hasHistory, isCommercial, isOperating, series, simCustomers, simMrr, totals } from '@/lib/metrics'
 import { cn, num, usd } from '@/lib/utils'
+import { relativeTime } from '@/lib/relative-time'
 import { useIsAdmin, useStore } from '@/store'
 import { InlineMarkdown, Markdown } from '@/components/markdown'
 
@@ -581,6 +582,9 @@ export function Approvals() {
   const [filter, setFilter] = React.useState<'pending' | 'decided'>('pending')
   const list = approvals.filter((a) => (filter === 'pending' ? a.status === 'pending' : a.status !== 'pending')).filter((a) => scope === 'all' || a.biz === scope || a.biz === 'portfolio')
   const [selId, setSelId] = React.useState<string | null>(focusApprovalId)
+  // Ticks so each request's age stays current while the page is open.
+  const [now, setNow] = React.useState(() => Date.now())
+  React.useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30_000); return () => clearInterval(t) }, [])
   React.useEffect(() => { if (focusApprovalId) { setSelId(focusApprovalId); setFilter(approvals.find((a) => a.id === focusApprovalId)?.status === 'pending' ? 'pending' : 'decided') } }, [focusApprovalId]) // eslint-disable-line
   const sel = approvals.find((a) => a.id === selId) ?? list[0]
   const [modCost, setModCost] = React.useState('')
@@ -615,7 +619,7 @@ export function Approvals() {
               {list.length === 0 && <div className="p-3.5"><Empty title={filter === 'pending' ? 'Inbox zero' : 'No decisions yet'}>{filter === 'pending' ? 'Agents are working inside existing policies.' : 'Decisions you make appear here and in the audit trail.'}</Empty></div>}
               {list.map((a) => (
                 <button key={a.id} onClick={() => { setSelId(a.id); set({ focusApprovalId: null }) }} className={cn('flex w-full flex-col gap-1 border-b border-border px-3.5 py-2.5 text-left last:border-0 hover:bg-subtle', sel?.id === a.id && 'bg-muted hover:bg-muted')}>
-                  <div className="flex items-center gap-2"><Badge variant={a.priority === 'high' ? 'primary' : a.priority === 'medium' ? 'warning' : 'default'}>{a.priority}</Badge>{a.simulated && <Badge variant="sim">Sim</Badge>}<span className="ml-auto flex items-center gap-1 text-[11px] text-muted-foreground"><Clock className="size-3" />{a.age}</span></div>
+                  <div className="flex items-center gap-2"><Badge variant={a.priority === 'high' ? 'primary' : a.priority === 'medium' ? 'warning' : 'default'}>{a.priority}</Badge>{a.simulated && <Badge variant="sim">Sim</Badge>}<span className="ml-auto flex items-center gap-1 text-[11px] text-muted-foreground" title={a.createdAt ? new Date(a.createdAt).toLocaleString() : undefined} suppressHydrationWarning><Clock className="size-3" />{relativeTime(a.createdAt, now) ?? a.age}</span></div>
                   <span className="text-[12.5px] font-medium leading-snug">{a.title}</span>
                   <span className="flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground"><BizName id={a.biz} link={false} /><span className="num font-mono">{usd(a.cost)}</span></span>
                   {a.status !== 'pending' && <Badge variant={a.status === 'approved' || a.status === 'modified' ? 'success' : a.status === 'rejected' ? 'danger' : 'default'} className="self-start">{a.status.replace('-', ' ')}</Badge>}
