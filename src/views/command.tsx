@@ -17,6 +17,7 @@ import { requestedMonthlyBudget, type Approval } from '@/data/misc'
 import { activeFilterCount, DEFAULT_QUERY, inboxFacets, inboxList, isPending, nextAfterDecision, pruneSelection, queryFromParams, queryToParams, selectionSummary, SORT_LABELS, withOverrides, type BulkStatus, type InboxNames, type InboxQuery, type InboxSort } from '@/lib/approval-inbox'
 import { autonomyScore, bizCost, hasHistory, isCommercial, isOperating, series, simCustomers, simMrr, totals } from '@/lib/metrics'
 import { cn, num, usd } from '@/lib/utils'
+import { relativeTime } from '@/lib/relative-time'
 import { useIsAdmin, useStore } from '@/store'
 import { InlineMarkdown, Markdown } from '@/components/markdown'
 
@@ -602,6 +603,9 @@ export function Approvals() {
   const facets = React.useMemo(() => inboxFacets(scoped, query.view), [scoped, query.view])
   const inView = query.view === 'all' ? scoped.length : query.view === 'pending' ? scoped.filter(isPending).length : scoped.filter((a) => !isPending(a)).length
   const [selId, setSelId] = React.useState<string | null>(focusApprovalId)
+  // Ticks so each request's age stays current while the page is open.
+  const [now, setNow] = React.useState(() => Date.now())
+  React.useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30_000); return () => clearInterval(t) }, [])
   React.useEffect(() => { if (focusApprovalId) { setSelId(focusApprovalId); setQuery({ view: approvals.find((a) => a.id === focusApprovalId)?.status === 'pending' ? 'pending' : 'decided' }) } }, [focusApprovalId]) // eslint-disable-line
   const sel = list.find((a) => a.id === selId) ?? (selId && selId === focusApprovalId ? approvals.find((a) => a.id === selId) : undefined) ?? list[0]
   const [checked, setChecked] = React.useState<string[]>([])
@@ -730,7 +734,7 @@ export function Approvals() {
                   <div role="listitem" key={a.id} id={`approval-row-${a.id}`} data-testid="approval-row" className={cn('flex items-start gap-2.5 border-b border-border px-3 py-2.5 last:border-0 hover:bg-subtle', sel?.id === a.id && 'bg-muted hover:bg-muted', picked.includes(a.id) && 'bg-subtle')}>
                     {isAdmin && <input type="checkbox" aria-label={`Select ${a.title}`} disabled={!isPending(a)} className={cn('mt-1 size-3.5 shrink-0 accent-foreground', !isPending(a) && 'invisible')} checked={picked.includes(a.id)} onChange={() => toggle(a.id)} />}
                     <button type="button" aria-current={sel?.id === a.id ? 'true' : undefined} onClick={() => { setSelId(a.id); set({ focusApprovalId: null }) }} className="flex min-w-0 flex-1 flex-col gap-1 text-left">
-                      <div className="flex items-center gap-2"><Badge variant={a.priority === 'high' ? 'primary' : a.priority === 'medium' ? 'warning' : 'default'}>{a.priority}</Badge>{a.simulated && <Badge variant="sim">Sim</Badge>}<span className="ml-auto flex items-center gap-1 text-[11px] text-muted-foreground"><Clock className="size-3" />{a.age}</span></div>
+                      <div className="flex items-center gap-2"><Badge variant={a.priority === 'high' ? 'primary' : a.priority === 'medium' ? 'warning' : 'default'}>{a.priority}</Badge>{a.simulated && <Badge variant="sim">Sim</Badge>}<span className="ml-auto flex items-center gap-1 text-[11px] text-muted-foreground" title={a.createdAt ? new Date(a.createdAt).toLocaleString() : undefined} suppressHydrationWarning><Clock className="size-3" />{relativeTime(a.createdAt, now) ?? a.age}</span></div>
                       <span data-testid="approval-title" className="text-[12.5px] font-medium leading-snug"><Highlight text={a.title} q={query.q} /></span>
                       <span className="flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground"><BizName id={a.biz} link={false} /><span className="num font-mono">{usd(a.cost)}</span></span>
                       {a.status !== 'pending' && <Badge variant={a.status === 'approved' || a.status === 'modified' ? 'success' : a.status === 'rejected' ? 'danger' : 'default'} className="self-start">{a.status.replace('-', ' ')}</Badge>}

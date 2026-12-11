@@ -14,6 +14,7 @@ import { useStore } from '@/store'
 import { refreshIntegrationsAction } from '@/server/integrations/actions'
 import { formatMinor } from '@/server/integrations/format'
 import type { CurrencyTotal, IntegrationBusiness, IntegrationResult, IntegrationStatus, IntegrationsOverview, ProviderId } from '@/server/integrations/types'
+import { relativeTime } from '@/lib/relative-time'
 
 /** Read-only portfolio view of the seven priority providers. Data is fetched on the server; no credential reaches the browser. */
 
@@ -41,16 +42,7 @@ const STATUS: Record<IntegrationStatus, { label: string; variant: BadgeVariant }
 const NEEDS_LOOK = new Set<IntegrationStatus>(['attention', 'offline', 'unavailable', 'invalid'])
 const SETUP = new Set<IntegrationStatus>(['credential', 'unmapped', 'unsupported'])
 
-function relative(iso: string | null, now: number) {
-  if (!iso) return null
-  const s = Math.round((now - Date.parse(iso)) / 1000)
-  if (!Number.isFinite(s)) return null
-  if (s < 0) return 'just now'
-  if (s < 60) return `${s}s ago`
-  if (s < 3600) return `${Math.round(s / 60)}m ago`
-  if (s < 86400 * 2) return `${Math.round(s / 3600)}h ago`
-  return `${Math.round(s / 86400)}d ago`
-}
+const relative = relativeTime
 
 export function PortfolioOverview({ overview }: { overview: Promise<IntegrationsOverview> }) {
   return (

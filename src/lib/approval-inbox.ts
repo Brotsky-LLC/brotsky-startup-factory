@@ -63,7 +63,7 @@ export function matchesText(a: Approval, q: string, names: InboxNames = {}): boo
 const inView = (a: Approval, view: InboxView) => view === 'all' || (view === 'pending' ? isPending(a) : !isPending(a))
 
 /** Filters in the order the founder reads the toolbar. Keeps the input order (newest first from the server). */
-export function filterApprovals(list: Approval[], query: InboxQuery, names: InboxNames = {}): Approval[] {
+export function filterApprovals<T extends Approval>(list: T[], query: InboxQuery, names: InboxNames = {}): T[] {
   return list.filter((a) =>
     inView(a, query.view)
     && (query.biz === 'all' || a.biz === query.biz)
@@ -77,10 +77,10 @@ export function filterApprovals(list: Approval[], query: InboxQuery, names: Inbo
  * Sorts a filtered list. The server sends approvals newest first, so "newest" keeps the input order
  * and "oldest" reverses it; every other sort falls back to that order for ties.
  */
-export function sortApprovals(list: Approval[], sort: InboxSort, names: InboxNames = {}): Approval[] {
+export function sortApprovals<T extends Approval>(list: T[], sort: InboxSort, names: InboxNames = {}): T[] {
   const indexed = list.map((a, i) => ({ a, i }))
   const bizName = (a: Approval) => (names.biz?.(a.biz) ?? a.biz).toLowerCase()
-  const by: Record<InboxSort, (x: { a: Approval; i: number }, y: { a: Approval; i: number }) => number> = {
+  const by: Record<InboxSort, (x: { a: T; i: number }, y: { a: T; i: number }) => number> = {
     newest: (x, y) => x.i - y.i,
     oldest: (x, y) => y.i - x.i,
     priority: (x, y) => PRIORITY_RANK[x.a.priority] - PRIORITY_RANK[y.a.priority] || x.i - y.i,
@@ -91,7 +91,7 @@ export function sortApprovals(list: Approval[], sort: InboxSort, names: InboxNam
   return indexed.sort(by[sort]).map((x) => x.a)
 }
 
-export const inboxList = (list: Approval[], query: InboxQuery, names: InboxNames = {}) => sortApprovals(filterApprovals(list, query, names), query.sort, names)
+export const inboxList = <T extends Approval>(list: T[], query: InboxQuery, names: InboxNames = {}) => sortApprovals(filterApprovals(list, query, names), query.sort, names)
 
 /** Counts for the toolbar menus, within the current view so the numbers match what a click shows. */
 export function inboxFacets(list: Approval[], view: InboxView) {
@@ -188,7 +188,7 @@ export type Overrides = Record<string, OptimisticDecision>
  * server row still has the status it was made against; once the server reports anything else,
  * its answer wins, so a stale override can never hide the real state.
  */
-export function withOverrides(list: Approval[], overrides: Overrides): Approval[] {
+export function withOverrides<T extends Approval>(list: T[], overrides: Overrides): T[] {
   if (!Object.keys(overrides).length) return list
   return list.map((a) => {
     const o = overrides[a.id]
